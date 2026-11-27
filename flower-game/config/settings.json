@@ -71,7 +71,8 @@
     "spinSpeed": 2.5,
     "radiusSpeed": 10,
     "hitCooldown": 0.25,
-    "yinYangAllSpeed": 4
+    "yinYangAllSpeed": 4,
+    "shotLead": 0.1
   },
   "leveling": {
     "xpMultiplier": 1,
@@ -267,6 +268,6 @@
   },
   "poisonPerSecond": 9,
   "bots": {
-    "count": 10
+    "count": 16
   }
 }

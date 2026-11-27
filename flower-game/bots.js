@@ -17,7 +17,7 @@ const fs = require('fs'), path = require('path');
 
 module.exports = function createBots(api) {
   const { S, MOBS, PETALS, RANK, players, mobs, drops, projectiles, zoneBounds, MAP_W, MAP_H } = api;
-  const DT = 1 / S.tickRate, TAU = Math.PI * 2;
+  const DT = 1 / S.tickRate, TAU = Math.PI * 2, AHEAD = 1;
   const BS = Object.assign({ count: 1, names: [] }, S.bots || {});
   const CFG = JSON.parse(fs.readFileSync(path.join(__dirname, 'config', 'builds.json'), 'utf8'));
   const rand = (a, b) => a + Math.random() * (b - a);
@@ -139,7 +139,37 @@ module.exports = function createBots(api) {
     'Thorny', 'Stem Cell', 'Bud Buddy', 'Lily Pad', 'Tulip Trip', 'Fern Ando', 'Rosie Posie', 'Sunny Seed', 'Leaf Me Alone',
     'Petalgeist', 'Vine Dining', 'Bee Friend', 'Nectar Hector', 'Clover Rover', 'Poppy Seed', 'Orchid Ace', 'Root Toot', 'Blossom Possum'];
   const bots = [];
-  function addBot() {
+  // ---------- Head start (only for the bots there when the server starts) ----------
+  // The first bots are spread over the zones (4 in each with 16 bots) at random levels from 1 to 45,
+  // already carrying about as much of their build as a player of that level would have found:
+  // the Starter early on, then more and more real petals of their goal build (rarer ones the
+  // higher the zone), stand-ins for what they're still missing.
+  const CAP = [RANK.rare, RANK.epic, RANK.legendary, RANK.legendary];   // best rarity a bot can start with, per zone
+  function headStart(p, zi) {
+    const lo = [1, 15, 30, 45][zi] ?? 45, hi = [14, 29, 44, 45][zi] ?? 45;
+    const level = Math.floor(rand(lo, hi + 1)), n = api.slotCount(level), b = p.brain;
+    const ok = t => t && PETALS[t] && RANK[PETALS[t].rarity] <= CAP[Math.min(zi, 3)];
+    // how far along its goal build it is: none in Easy, growing through Medium and Hard
+    const f = clamp((level - 14) / 34 + rand(-0.12, 0.12), 0, 0.95);
+    let build = level < 10 ? STEP['Starter'] : level < 22 ? (b.skill.aggr > 0.5 ? STEP['Killing Strat'] : STEP['Twin Faster']) : b.goal;
+    if (build === b.goal && f < 0.35 && b.goal.stepping && STEP[b.goal.stepping]) build = STEP[b.goal.stepping];   // hard builds go through their stepping stone
+    const pickFam = (fam, real) => {
+      const F = FAM[fam]; if (!F) return 'basic';
+      if (F.heal) { const r = F.petals.filter(ok); return (Math.random() < f * 0.6 ? r[0] : r[r.length - 1]) || 'rose'; }   // healing: Roses, better ones further along
+      const r = Math.random() < real ? F.petals.filter(ok) : [];
+      if (r.length) return Math.random() < f ? r[0] : r[r.length - 1];               // better versions further along
+      return F.standIns.find(ok) || (level >= 8 ? 'heavy' : 'basic');
+    };
+    const real = build === b.goal ? 0.35 + f : 0.5 + level / 30;
+    const petals = slotsFor(build, n).map(i => pickFam(build.slots[i], real));
+    // early on, still a Basic or two left
+    for (let i = 0; i < petals.length; i++) if (level < 6 && i > 1 && Math.random() < 0.6 - level / 10) petals[i] = 'basic';
+    const bench = [];
+    if (b.goal.style === 'kill' || b.goal.style === 'lean-kill') bench.push('rose', 'rose');                                     // killing builds carry spare Roses
+    if (build !== b.goal && level >= 22) b.goal.slots.slice(0, 3).forEach(fm => { const t = pickFam(fm, f); if (t !== 'basic') bench.push(t); });
+    return { level, zone: ZONES[Math.min(zi, ZONES.length - 1)], petals: petals.map(t => ok(t) || t === 'basic' ? t : 'basic'), bench };
+  }
+  function addBot(zi) {
     const used = new Set([...players.values()].map(p => p.name));
     const name = NAMES.find(n => !used.has(n)) || `Bloom ${bots.length + 1}`;
     const p = {
@@ -151,7 +181,7 @@ module.exports = function createBots(api) {
     p.brain = { skill, goal: pickGoal(null, skill), active: null, mode: 'wander', thinkT: 0, equipT: 0, actT: 0,
       plan: null, dodge: new Map(), circle: Math.random() < 0.5 ? 1 : -1, way: null, noise: 0, zoneT: 0, zone: 0 };
     players.set(p.id, p);
-    api.spawn(p, null);
+    api.spawn(p, zi == null ? null : headStart(p, zi));
     bots.push(p);
     return p;
   }
@@ -203,7 +233,7 @@ module.exports = function createBots(api) {
       }
       for (const fam of build.bench) if (!FAM[fam].petals.some(t => inv.includes(t))) FAM[fam].petals.forEach(t => add(t, 0.5 * w));
     }
-    if (inv.filter(isHeal).length < 3) { add('rose', 1.2); add('roseRare', 1.2); add('roseEpic', 1.2); add('leaf', 0.6); }   // ~2 Roses + a spare
+    if (inv.filter(isHeal).length < (killish(b) ? 5 : 3)) { add('rose', 1.2); add('roseRare', 1.2); add('roseEpic', 1.2); add('leaf', 0.6); }   // ~2 Roses + spares (more on a killing build)
     return want;
   }
 
@@ -239,7 +269,7 @@ module.exports = function createBots(api) {
   }
   // Mobs a bot shouldn't pick a fight with yet (it still fights back if they come for it)
   function tooRisky(p, m) {
-    const def = MOBS[m.type], s = p.brain.skill.s, L = p.level + s * 8;   // good players punch above their level
+    const def = MOBS[m.type], s = p.brain.skill.s, L = p.level + s * 8 - (killish(p.brain) ? 8 : 0);   // good players punch above their level; killing builds play it safe
     if (m.type === 'hornet' && L < 24) return true;
     if (m.type === 'spider' && L < 26) return true;
     if (m.type === 'antHole' && (L < 20 || p.hp < p.maxHp * 0.6)) return true;
@@ -265,10 +295,20 @@ module.exports = function createBots(api) {
     if (i === 2) return g.heals >= 2 && g.good >= 2;
     return g.heals >= 2 && g.good >= 4;
   }
+  function strongFor(p, i) {
+    const g = gear(p), basics = p.petals.filter(s => s && s.type === 'basic').length;
+    const built = p.brain.active ? assign(p.brain.active, api.slotCount(p.level), invOf(p)).score / api.slotCount(p.level) : 0;
+    if (i === 1) return g.heals >= 2 && basics === 0;
+    if (i === 2) return p.level >= 20 && g.heals >= 2 && basics === 0 && (built >= 0.8 || g.good >= 5);
+    return p.level >= 35 && g.heals >= 2 && basics === 0 && built >= 0.85 && g.good >= 6;
+  }
   function chooseZone(p) {
     const lvlIdx = ZONES.indexOf(api.zoneForLevel(p.level)), here = zoneIdxAt(p.x);
     const ok = i => i >= 0 && !(S.map.zones[i].maxLevel !== null && p.level >= S.map.zones[i].maxLevel);   // not overleveled
     let z = lvlIdx;
+    // Its petals count too: well equipped for the next zone (e.g. 2 Roses and no Basics left for
+    // Medium, a finished build for Hard) -> it moves up early, whatever its level
+    if (z + 1 < ZONES.length && strongFor(p, z + 1)) z = z + 1;
     if (!ready(p, z) && ok(z - 1)) {
       const g = gear(p), veryUnder = g.heals === 0 && g.good === 0;
       if (here < z || veryUnder) z = z - 1;                              // hold back (or, rarely, go back)
@@ -276,22 +316,29 @@ module.exports = function createBots(api) {
     return z;
   }
 
+  // Playing a build made for killing flowers (Stingers etc.) - these are weaker against mobs, so
+  // the bot carries extra Roses and is more careful with mobs while playing one
+  const killish = b => !!b.active && (b.active.name === 'Killing Strat' || b.active.style === 'kill' || b.active.style === 'lean-kill');
+
   // ---------- Loadout: equip, heal-swap and sell ----------
   function planLoadout(p) {
     const b = p.brain, n = api.slotCount(p.level);
-    const forceHeal = b.healing && (b.active || b.goal).heal === 'bench';
+    const forceHeal = b.healing && ((b.active || b.goal).heal === 'bench' || killish(b));   // killing builds swap spare Roses in to heal
     b.plan = assign(b.active, n, invOf(p), forceHeal).out;
   }
   // One action at a time, like a player clicking: a swap, or selling one petal
   function stepLoadout(p) {
     const b = p.brain, plan = b.plan; if (!plan) return false;
-    for (let i = 0; i < Math.min(plan.length, p.petals.length); i++) {
-      const cur = p.petals[i] ? p.petals[i].type : null, want = plan[i];
-      if (!want || cur === want) continue;
-      const j = p.bench.indexOf(want);
-      if (j >= 0) { api.swapSlots(p, { row: 'e', i }, { row: 'b', i: j }); return true; }
-      const k = p.petals.findIndex((s, kk) => kk > i && s && s.type === want && plan[kk] !== want);
-      if (k >= 0) { api.swapSlots(p, { row: 'e', i }, { row: 'e', i: k }); return true; }
+    // Bring in what the plan needs from the bench, into a slot holding something the plan doesn't
+    // use. (It doesn't shuffle petals around inside the loadout - moved petals have to reload.)
+    const nn = Math.min(plan.length, p.petals.length), needs = {};
+    for (let i = 0; i < nn; i++) if (plan[i]) needs[plan[i]] = (needs[plan[i]] || 0) + 1;
+    const ok = p.petals.map(sl => { if (sl && needs[sl.type] > 0) { needs[sl.type]--; return true; } return false; });
+    for (let i = 0; i < nn; i++) {
+      if (ok[i]) continue;
+      const t = Object.keys(needs).find(x => needs[x] > 0 && p.bench.includes(x));
+      if (!t) break;
+      api.swapSlots(p, { row: 'e', i }, { row: 'b', i: p.bench.indexOf(t) }); return true;
     }
     // Sell anything it doesn't need straight away - selling drops is where most points come from.
     // Keeps: what its current build and goal build use, a couple of spare healing petals,
@@ -309,7 +356,7 @@ module.exports = function createBots(api) {
       const d = PETALS[t];
       if (d.rarity === 'legendary' || d.rarity === 'unique') continue;
       if (counts[t] <= (keep[t] || 0)) continue;
-      if (isHeal(t) && heals <= (keep.__h ?? 0) + 4) continue;              // ~2 Roses + a couple of spares
+      if (isHeal(t) && heals <= (killish(b) ? 6 : 4)) continue;              // ~2 Roses + spares (more on a killing build)
       api.trashSlot(p, { row: 'b', i }); return true;
     }
     // Always keep a bench spot free so it can pick up drops: if the bench is full of things
@@ -333,6 +380,14 @@ module.exports = function createBots(api) {
       if (d.heal) heal += d.heal * (d.count || 1); if (d.healPerSec) heal += d.healPerSec * 10;
     }
     return (o.hp + heal) * Math.max(5, dps) * skillF;
+  }
+  // How much a bot wants what a player is carrying: petals its builds need, and good petals in
+  // general (0 = nothing it wants, up to ~0.3). Makes it bolder - but it still checks the odds.
+  function loot(p, o) {
+    const want = p.brain.want || {};
+    let d = 0;
+    for (const sl of o.petals || []) { if (!sl) continue; d += (want[sl.type] || 0) * 0.06 + Math.max(0, RANK[PETALS[sl.type].rarity] - RANK.unusual) * 0.03; }
+    return Math.min(0.3, d);
   }
   const winChance = (p, o) => { const a = strength(p, 0.6 + 0.8 * p.brain.skill.s), b = strength(o, 1); return a / (a + b); };
   // How sure of winning it needs to be to fight: a timid bot only fights when it's 75% sure,
@@ -374,8 +429,15 @@ module.exports = function createBots(api) {
     // Beetle is about as fast as a flower, so running just gets it bitten from behind.
     // Bots clear out what follows them: they fight back, even taking some damage. They only run
     // when nearly dead and outnumbered, or from a Massive mob far too strong for them.
+    // Fight or flight: how long to kill everything close vs how long it would survive their hits.
+    // Running from something as fast as a flower (a Beetle) just gets it bitten from behind, so
+    // it only runs from fights it would lose - a swarm, or a Massive mob it isn't ready for.
     const big = close.some(m => m.r > 60 && tooRisky(p, m) && m.hp > p.hp);
-    if (close.length && ((hp < sk.flee && close.length >= 2) || hp < 0.08 || (big && sk.s > 0.3))) b.mode = 'flee';
+    const incoming = close.reduce((a, m) => a + (MOBS[m.type].damage || 10) * (dist(m, p) < m.r + 120 ? 1 : 0.4), 0);
+    const killT = close.reduce((a, m) => a + m.hp, 0) / Math.max(15, b.dps || 20);
+    const surviveT = p.hp / Math.max(1, incoming);
+    b.canWin = !close.length || killT < surviveT * (0.6 + 0.4 * sk.s);   // better players judge it better
+    if (close.length && (!b.canWin || (big && sk.s > 0.3))) b.mode = 'flee';
     else if (b.mode === 'flee' && !threats.some(m => dist(m, p) < 650)) { b.mode = 'wander'; if (canHeal) { b.healing = true; b.healT = now; } }
     else if (!b.healing && canHeal && hp < sk.heal && !close.length) { b.healing = true; b.healT = now; }
 
@@ -389,10 +451,13 @@ module.exports = function createBots(api) {
     // aggressive it is), otherwise get away. Rechecked constantly, so a fight that turns bad
     // makes it run. Bots don't fight each other yet.
     let foe = null;
+    b.ignore = b.ignore || {};
     for (const o of live) {
       if (o.bot || o === p || o.dead) continue;
+      if (b.ignore[o.id] > now && !(b.hitBy === o.id && now - b.hitAt < 2)) continue;   // gave up on them recently
       const d = dist(o, p), hitMe = b.hitBy === o.id && now - b.hitAt < 4;
-      if (d < noticeRange(sk) || (hitMe && d < 700) || (b.foe === o.id && d < noticeRange(sk) * 1.6)) if (!foe || d < dist(foe, p)) foe = o;
+      const reach = noticeRange(sk) + loot(p, o) * 800;                // notices players with good petals from further away
+      if (d < reach || (hitMe && d < 700) || (b.foe === o.id && d < reach * 1.6)) if (!foe || d < dist(foe, p)) foe = o;
     }
     b.foeAct = null;
     if (foe) {
@@ -400,14 +465,35 @@ module.exports = function createBots(api) {
       const hitMe = b.hitBy === foe.id && now - b.hitAt < 6;
       if (fighting || hitMe) {
         // already in it (or you started it): fights on while the odds are good enough for its temper
-        b.foeMode = ch >= fightBar(sk) - (fighting ? 0.08 : 0) ? 'fight' : 'run';
+        b.foeMode = ch >= fightBar(sk) - (fighting ? 0.08 : 0) - loot(p, foe) * 0.5 ? 'fight' : 'run';
       } else {
         // You're just nearby. It only starts a fight when it's clearly stronger than you
         // (a super aggressive bot goes by its temper); if it would likely lose it keeps away,
         // otherwise it minds its own business
-        const startBar = sk.aggr > 0.85 ? fightBar(sk) : Math.max(0.72, fightBar(sk));
+        // petals it wants make it bolder, but never reckless: it still wants a fair chance (a
+        // Legendary Stinger is tempting, but its owner could kill it fast)
+        const lure = loot(p, foe);
+        const startBar = (p.olT || 0) > 0 ? 2 : sk.aggr > 0.85 ? fightBar(sk) - lure * 0.5 : Math.max(0.5, Math.max(0.72, fightBar(sk)) - lure);   // (never while overleveled)
         b.foeMode = ch >= startBar ? 'fight' : ch < 0.35 && dist(foe, p) < 320 ? 'run' : null;
       }
+      // Knowing when to quit: a chase it can't finish or a fight turning dangerous - its zone is
+      // too low for it (petals about to die), most petals reloading, getting hurt, the player
+      // outrunning it, or no progress for a while. It drops it and leaves that player alone a bit.
+      if (b.foeMode === 'fight') {
+        if (!fighting) { b.pvpT = now; b.pvpFoeHp = foe.hp; }
+        const ring = p.ring || [], loaded = ring.length ? ring.filter(([, q]) => q.alive).length / ring.length : 1;
+        const tooLong = now - b.pvpT > 20 && foe.hp > b.pvpFoeHp * 0.85;
+        const fleeing = now - b.pvpT > 6 && dist(foe, p) > noticeRange(sk) * 1.1;
+        const spent = now - b.pvpT > 3 && loaded < 0.35;                 // most petals used up mid-fight
+        if ((p.olT || 0) > 6 || spent || (hp < 0.45 && ch < 0.65) || tooLong || fleeing) {
+          b.foeMode = dist(foe, p) < 300 ? 'run' : null;
+          b.ignore[foe.id] = now + (spent && !tooLong && !fleeing ? 6 : 25);
+        }
+      }
+      // Being chased (you hit it lately, or you're closing in on it) and it isn't fighting back:
+      // getting away comes before farming or looting
+      const closing = dist(foe, p) < 380 && ((foe.vx || 0) * (p.x - foe.x) + (foe.vy || 0) * (p.y - foe.y)) / (dist(foe, p) || 1) > 120;
+      if (b.foeMode !== 'fight' && ((b.hitBy === foe.id && now - b.hitAt < 8) || closing)) b.foeMode = 'run';
       if (b.foeMode) { b.foe = foe.id; b.foeAct = foe; } else b.foe = null;
       b.chance = ch;
     } else { b.foe = null; b.foeMode = null; }
@@ -418,22 +504,41 @@ module.exports = function createBots(api) {
       if (dist(b.foeAct, p) < 900) b.foeMode = 'run'; else { b.foeMode = null; b.foeAct = null; b.foe = null; }
     }
     const danger = [...close, ...(b.foeAct && dist(b.foeAct, p) < 700 ? [b.foeAct] : []), ...(b.hitBy && now - b.hitAt < 3 ? live.filter(o => o.id === b.hitBy) : [])];
-    if (dying && danger.length) { b.mode = 'flee'; b.foeAct = null; b.foeMode = null; b.fleeFrom = danger; }
+    // (when nearly dead it still finishes off mobs it can clearly beat - running would be worse)
+    const playerDanger = danger.some(o => o.joined);
+    if (dying && danger.length && (playerDanger || !b.canWin || killT > surviveT * 0.5)) { b.mode = 'flee'; b.foeAct = null; b.foeMode = null; b.fleeFrom = danger; }
     else b.fleeFrom = null;
 
-    if (b.mode !== 'flee' && b.foeAct && b.foeMode === 'fight') {
+    // A good drop close by beats chasing or fighting - unless it's in trouble (nearly dead,
+    // something right on it) or the player it's fighting is about to die
+    const grab = b.mode !== 'flee' && prizeDrop(p, near);
+    const trouble = dying || threats.some(m => dist(m, p) < m.r + 200) || (b.foeAct && b.foeMode === 'run');   // (being chased counts)
+    const finishing = b.foeAct && b.foeMode === 'fight' && b.foeAct.hp < b.foeAct.maxHp * 0.25;
+    if (grab && !trouble && !finishing && dist(grab, p) < 500) {
+      b.mode = 'loot'; b.goto = { x: grab.x, y: grab.y };
+    } else if (b.mode !== 'flee' && b.foeAct && b.foeMode === 'fight') {
       // circle the player at petal range with petals out (it can hit and bump them like anyone)
       b.mode = 'pvp';
-      b.orbit = { m: b.foeAct, D: S.petals.attackRadius - 6 + rand(-1, 1) * sk.aimErr * 0.6 };
+      b.orbit = { m: b.foeAct, D: S.petals.attackRadius - 6 + rand(-1, 1) * (sk.aimErr * 0.8 + 8), wob: 10 + (1 - sk.s) * 18 };   // never perfectly lined up
       b.attack = true;
     } else if (b.foeAct && b.foeMode === 'run') {
       // get away from the player; swing if they're right on it, pop a Bubble if it has one
       b.mode = 'escape';
       const o = b.foeAct, d = dist(o, p) || 1;
-      b.goto = { x: p.x + (p.x - o.x) / d * 600, y: p.y + (p.y - o.y) / d * 600 };
+      // away from the player, steering around mobs (so it doesn't run into one), leaning towards
+      // the middle of the map rather than into a wall
+      let ex = (p.x - o.x) / d, ey = (p.y - o.y) / d;
+      for (const m of near) {
+        const md = dist(m, p) || 1, reach = m.r + (MOBS[m.type].aggroRange ? 380 : 180);
+        if (md < reach) { const k = (reach - md) / reach * (MOBS[m.type].damage >= 30 ? 1.2 : 0.6); ex += (p.x - m.x) / md * k; ey += (p.y - m.y) / md * k; }
+      }
+      ey += (MAP_H / 2 - p.y) / MAP_H * 0.5;
+      const el = Math.hypot(ex, ey) || 1;
+      b.goto = { x: p.x + ex / el * 500, y: p.y + ey / el * 500 };
+      b.target = null; b.orbit = null;
       if (d < 180) b.attack = true; else b.defend = true;
       bubbleEscape(p, [o]);
-    } else if (p.overleveled && b.zone !== myZone) {
+    } else if (p.overleveled && b.zone !== myZone && !(threats.length && (p.olT || 0) < 15)) {
       // Overleveled: head straight for the zone it should be in (its petals will die if it
       // stays), swinging only at things right on it
       b.mode = 'travel';
@@ -449,7 +554,9 @@ module.exports = function createBots(api) {
       // lean towards the zone it should be in (not back into one it's too high a level for)
       const [zx0, zx1] = zoneBounds[ZONES[b.zone]];
       const cx = clamp(p.x, zx0 + 500, zx1 - 500);
-      const pull = (p.olT || 0) < 20 ? -0.5 : cx === p.x ? 0 : Math.sign(cx - p.x) * 0.8;   // easier ground is to the left
+      // a short dash back towards easier ground is fine while the overleveled timer is low;
+      // otherwise towards the zone it belongs in
+      const pull = (p.olT || 0) < 12 ? -0.5 : cx === p.x ? 0 : Math.sign(cx - p.x) * 0.8;
       fx += pull; fy += (MAP_H / 2 - p.y) / MAP_H * 0.6;
       const a = Math.atan2(fy, fx);
       b.goto = { x: p.x + Math.cos(a) * 600, y: p.y + Math.sin(a) * 600 };
@@ -498,10 +605,10 @@ module.exports = function createBots(api) {
         for (const m of near) {
           if (zoneIdxAt(m.x) !== b.zone || tooRisky(p, m)) continue;
           if (live.some(o => o !== p && dist(o, m) < 220 - sk.s * 80)) continue;   // someone else is on it
-          const c = crowd(m); if (c > sk.pull + 1) continue;             // pull a few at a time, not a swarm
+          const c = crowd(m); if (c > sk.pull + 1 - (killish(b) ? 1 : 0)) continue;   // pull a few at a time, not a swarm (fewer on a killing build)
           // bunched-up mobs are worth more: spinning petals hit several at once
           let bunch = 0; for (const o of near) if (o !== m && !MOBS[o.type].aggroRange && Math.abs(o.x - m.x) < 220 && Math.abs(o.y - m.y) < 220) bunch += mobValue(o.type, want, p, 0) * 0.6;
-          const v = (mobValue(m.type, want, p, dist(m, p)) + bunch) / (1 + c * 1.5);
+          const v = (mobValue(m.type, want, p, dist(m, p)) + bunch) / (1 + c * 1.5) * (killish(b) && MOBS[m.type].aggroRange ? 0.6 : 1);   // killing builds prefer mobs that don't fight back
           if (v > bv) { bv = v; best = m; }
         }
         if (best) { b.mode = 'fight'; b.target = best; }
@@ -545,12 +652,44 @@ module.exports = function createBots(api) {
       // petals stay spread out the whole time it's working a mob (beginners sometimes forget)
       b.attack = dist(m, p) < D + 300 && (m.target === p.id || dist(m, p) < D + 60 || Math.random() >= sk.sloppy);
       if (Math.random() < 0.01) b.circle *= -1;
-      // single-shot petals (Missile, Dandelion): only fire when one is pointing at the target
-      const shooters = ring.filter(([t, q]) => q.alive && PETALS[t].shoot && PETALS[t].shoot.single);
-      if (shooters.length && dist(m, p) > 220 && dist(m, p) < 650) {
-        const ta = Math.atan2(m.y - p.y, m.x - p.x);
-        b.attack = shooters.some(([, q]) => Math.abs(angDiff(Math.atan2(q.y - p.y, q.x - p.x), ta)) < sk.shotTol);
-      }
+
+    }
+
+    // Missiles, Dandelions and Webs fly straight out from where the petal is in its spin, so the
+    // bot times the click: it fires when one is pointing at what it's fighting (leading a moving
+    // target a little if it's good). How tight that timing is depends on its skill, and since it
+    // only checks every so often it misses sometimes, like a person.
+    const tgt = b.target || (b.mode === 'pvp' ? b.foeAct : null);
+    const shooters = (p.ring || []).filter(([t, q]) => q.alive && PETALS[t].shoot && PETALS[t].shoot.single && q.aliveT > (PETALS[t].shoot.delay ?? 0.5));
+    if (tgt && shooters.length) {
+      // A shot leaves along its spot in the spin (plus a little lead) and also carries the bot's
+      // own speed, so the bot works out where each one would really go - in the target's frame,
+      // with good players allowing for how the target is moving - and holds attack only when one
+      // lines up. Webs land a set distance out, so they're only used when the target is about there.
+      const d0 = dist(tgt, p), pvx = p.vx || 0, pvy = p.vy || 0;
+      // how the target is moving (mobs don't carry a speed, so it watches them from tick to tick)
+      if (b.tvId === tgt.id) { b.tvx += ((tgt.x - b.tpx) / DT - b.tvx) * 0.3; b.tvy += ((tgt.y - b.tpy) / DT - b.tvy) * 0.3; }
+      else { b.tvId = tgt.id; b.tvx = b.tvy = 0; }
+      b.tpx = tgt.x; b.tpy = tgt.y;
+      const tvx = tgt.vx ?? b.tvx, tvy = tgt.vy ?? b.tvy;
+      const lines = ([t, q]) => {
+        const sh = PETALS[t].shoot, webDist = S.petals.attackRadius + sh.speed * sh.life;
+        if (PETALS[t].web ? Math.abs(d0 - webDist) > 90 : (d0 > S.petals.attackRadius + sh.speed * sh.life * 0.95 || d0 < 40)) return false;
+        const a = Math.atan2(q.y - p.y, q.x - p.x) + S.petals.spinSpeed * (p.spin || 0) * ((sh.lead ?? S.petals.shotLead ?? 0) + DT * AHEAD);   // (it fires on the next tick, a bit further round)
+        const sp = PETALS[t].web ? (webDist - S.petals.attackRadius) / sh.life : sh.speed;
+        const lead = sk.s;                                                // how well it allows for movement
+        const rvx = Math.cos(a) * sp + pvx - tvx * lead, rvy = Math.sin(a) * sp + pvy - tvy * lead;
+        // closest the shot gets to the target (relative motion), against what it needs to hit
+        const ux = rvx / (Math.hypot(rvx, rvy) || 1), uy = rvy / (Math.hypot(rvx, rvy) || 1);
+        const qx = tgt.x - q.x, qy = tgt.y - q.y, along = qx * ux + qy * uy;
+        if (along < 0) return false;
+        const miss = Math.abs(qx * uy - qy * ux), need = (tgt.r || S.flower.radius) + PETALS[t].radius;
+        return miss < need * (0.5 + sk.shotTol * 1.5);                   // looser timing for weaker bots
+      };
+      const ready = shooters.filter(lines);
+      if (ready.length) b.attack = true;
+      else if (d0 > 200 || shooters.length >= 3) b.attack = false;       // wait for the timing (a shooting build always does)
+      // (up close it keeps hitting with its other petals; a shot that lines up there still fires)
     }
 
     // Steering wobble (worse players wobble more)
@@ -587,7 +726,8 @@ module.exports = function createBots(api) {
     else if (b.orbit && (mobs.has(b.orbit.m.id) || (b.orbit.m.joined && !b.orbit.m.dead))) {
       // circle the target at petal range: sideways along the circle, plus in/out to hold the distance
       const m = b.orbit.m, d = dist(m, p) || 1, ux = (p.x - m.x) / d, uy = (p.y - m.y) / d;
-      const radial = clamp((b.orbit.D - d) / 30, -3, 3);
+      const wob = b.orbit.wob ? Math.sin(now * 2.7 + (b.phase = b.phase ?? rand(0, 6.3))) * b.orbit.wob : 0;   // a little in-and-out drift (against players)
+      const radial = clamp((b.orbit.D + wob - d) / 30, -3, 3);
       gx = ux * radial - uy * b.circle; gy = uy * radial + ux * b.circle;
       const gl = Math.hypot(gx, gy) || 1; gx /= gl; gy /= gl; mag = 1;
     }
@@ -628,13 +768,14 @@ module.exports = function createBots(api) {
   }
 
   // ---------- Every tick ----------
-  let manageT = 0;
+  let manageT = 0, firstFill = true;
   function update(now, live) {
     // keep the number of bots right
     if (now > manageT) {
       manageT = now + 1;
       const want = (S.bots && S.bots.count) ?? BS.count;
-      while (bots.length < want) addBot();
+      while (bots.length < want) addBot(firstFill ? bots.length % 4 : null);   // at startup: spread over the 4 zones
+      firstFill = false;
       while (bots.length > want) { const p = bots.pop(); players.delete(p.id); }
     }
     for (const p of bots) {

@@ -486,6 +486,7 @@ const projectiles = new Map();
 function spawnProjectile(o) { const id = nextEntityId++; projectiles.set(id, { id, ...o }); }
 function tickProjectiles(live, now) {
   for (const s of projectiles.values()) {
+    if (s.gone) { projectiles.delete(s.id); continue; }   // was shown once more as 'hit' for its pop animation
     s.life -= DT;
     if (s.vt) {                                   // Hornet missile: launched fast, settles to cruise speed
       const sp = Math.hypot(s.vx, s.vy) || 1, ns = s.vt + (sp - s.vt) * Math.exp(-8 * DT);
@@ -510,7 +511,7 @@ function tickProjectiles(live, now) {
     hurt(hit, s.dmg, owner, isMob);
     if (def.web) { landWeb(s, now); projectiles.delete(s.id); continue; }
     s.hp -= isMob ? MOBS[hit.type].damage : S.flower.bodyDamage;
-    if (s.hp <= 0) projectiles.delete(s.id);
+    if (s.hp <= 0) { s.gone = 1; s.vx *= 0.35; s.vy *= 0.35; }   // hit: flashes white, turns red, swells and fades
     else if (!s.glide) { s.vx *= 0.6; s.vy *= 0.6; }
   }
 }
@@ -763,8 +764,8 @@ function tick() {
         breakSub(type, q); return;
       }
       // Pollen: drops on the ground and sits there 5 s hurting whatever walks into it, and the
-      // slot reloads. Attack throws the loaded pollen far out; defend drops it clumped up where it
-      // is. If you're already holding the button when it reloads, it waits 0.5 s before dropping.
+      // slot reloads. Attack drops each pollen where the petals reach when spread out; defend drops
+      // them in a clump around the middle pollen. If you're already holding the button when it reloads, it waits 0.5 s before dropping.
       if (def.drop) {
         if (!p.input.attack && !p.input.defend) q.held = false;
         if ((p.input.attack || p.input.defend) && q.aliveT > (q.held ? 0.5 : 0.15)) {
@@ -772,14 +773,15 @@ function tick() {
           const subs = slot ? slot.subs.filter(u => u.alive && u.aliveT > 0.15) : [q];
           const far = p.input.attack;
           const w = P.spinSpeed * p.spin, gx = -Math.sin(a) * w * base + (p.vx || 0), gy = Math.cos(a) * w * base + (p.vy || 0);
+          const mid = subs[Math.floor(subs.length / 2)];                   // the middle pollen of the three
           subs.forEach((u, k) => {
             let x, y, vx, vy;
-            if (far) {                                         // thrown outward from the flower, each its own way
+            if (far) {                                         // dropped where the petals reach when spread out - no further
               const ua = Math.atan2(u.y - p.y, u.x - p.x);
-              x = u.x; y = u.y; vx = Math.cos(ua) * def.drop.throwSpeed + (p.vx || 0); vy = Math.sin(ua) * def.drop.throwSpeed + (p.vy || 0);
-            } else {                                           // a little clump right here
+              x = p.x + Math.cos(ua) * P.attackRadius; y = p.y + Math.sin(ua) * P.attackRadius; vx = p.vx || 0; vy = p.vy || 0;
+            } else {                                           // a little clump around the middle pollen
               const ca = k / subs.length * TAU + a, cr = def.radius * 0.75;
-              x = q.x + Math.cos(ca) * cr; y = q.y + Math.sin(ca) * cr; vx = gx; vy = gy;
+              x = mid.x + Math.cos(ca) * cr; y = mid.y + Math.sin(ca) * cr; vx = gx; vy = gy;
             }
             spawnProjectile({ type, owner: p.id, src: u, x, y, vx, vy, glide: 6,
               r: def.radius, dmg: def.damage, hp: def.health, life: def.drop.life, poison: def.poison });
@@ -793,30 +795,57 @@ function tick() {
       // poison (shoot.poison); the petal's own poison is for hits before it splits.
       if (def.shoot && p.input.attack && q.aliveT > (def.shoot.delay ?? 0.5)) {
         const sh = def.shoot;
-        // Triple Web: all three fire together from the same spot and land side by side in a
-        // short arc, each web overlapping the next by about 20%
+        // Missiles, Dandelions and Webs fly straight outward from where the petal is in its spin
+        // right now (like the original - you aim by timing the click), not pushed around by which
+        // way you're moving
+        // ...launched a little further along the spin than the petal is right now (shotLead seconds'
+        // worth of rotation): by the time a shot shows up on your screen the petal has moved on, and
+        // a shot that flies straight out from where it WAS looks like it trails behind
+        const aim = Math.atan2(q.y - p.y, q.x - p.x) + P.spinSpeed * (p.spin || 0) * (sh.lead ?? P.shotLead ?? 0);   // (each petal can set its own 'lead')
+        const pr = Math.hypot(q.x - p.x, q.y - p.y);                      // the petal's distance from the flower
+        const webDist = S.petals.attackRadius + sh.speed * sh.life;         // webs always land this far from the flower
+        // Like the original (measured frame by frame from a florr recording): a shot leaves its spot in the
+        // ring the moment you attack, already moving with your flower, then flies straight out very fast.
+        // Carrying the flower's speed means it comes out of the ring the same way whether you're standing
+        // still or running, instead of looking like it falls behind you.
+        const pvx = p.vx || 0, pvy = p.vy || 0;
+        // Triple Web: all three fire together and land side by side in a short arc, each web
+        // overlapping the next by about 20%
         if (def.cluster && def.web) {
           const slot = p.petals.find(s => s && s.subs.includes(q));
           const subs = (slot ? slot.subs : [q]).filter(u => u.alive && u.aliveT > (sh.delay ?? 0.5));
-          const ox = p.x + Math.cos(a) * base * q.rf, oy = p.y + Math.sin(a) * base * q.rf;
-          const R = base * q.rf + sh.speed * sh.life;                       // how far out they land
+          const ox = p.x + Math.cos(aim) * pr, oy = p.y + Math.sin(aim) * pr;   // (the middle of the triangle)
+          const R = webDist;                                                // how far out they land
           const gap = 2 * def.web.radius * (1 - def.web.overlap);           // centre-to-centre distance
           const step = 2 * Math.asin(Math.min(1, gap / 2 / R));
           subs.forEach((u, k) => {
-            const ang = a + (k - (subs.length - 1) / 2) * step;
+            const ang = aim + (k - (subs.length - 1) / 2) * step;
             // aim from the shooting spot so the webs land on the arc around the flower
-            const tx = p.x + Math.cos(ang) * R, ty = p.y + Math.sin(ang) * R, d = Math.hypot(tx - ox, ty - oy) || 1;
-            const sp = d / sh.life;
-            spawnProjectile({ type, owner: p.id, src: u, x: ox, y: oy, vx: (tx - ox) / d * sp, vy: (ty - oy) / d * sp,
+            const tx = p.x + Math.cos(ang) * R + pvx * sh.life, ty = p.y + Math.sin(ang) * R + pvy * sh.life, d = Math.hypot(tx - ox, ty - oy) || 1;
+            spawnProjectile({ type, owner: p.id, src: u, x: ox, y: oy, vx: (tx - ox) / sh.life, vy: (ty - oy) / sh.life, ang,
               r: def.radius * 0.9, dmg: def.damage, hp: sh.health, life: sh.life + 1, poison: null, tx, ty, left: d });
             breakSub(type, u);
           });
           return;
         }
-        const base0 = sh.single ? a : rand(0, TAU);
+        if (def.web) {                                                      // one Web: lands the same distance away in every direction
+          const ox = p.x + Math.cos(aim) * pr, oy = p.y + Math.sin(aim) * pr;
+          // (it lands where it would if you kept moving, so it ends up the same distance from you all round)
+          const tx = p.x + Math.cos(aim) * webDist + pvx * sh.life, ty = p.y + Math.sin(aim) * webDist + pvy * sh.life, d = Math.hypot(tx - ox, ty - oy) || 1;
+          spawnProjectile({ type, owner: p.id, src: q, x: ox, y: oy, vx: (tx - ox) / sh.life, vy: (ty - oy) / sh.life, ang: aim,
+            r: def.radius * 0.9, dmg: def.damage, hp: sh.health, life: sh.life + 1, poison: null, tx, ty, left: d });
+          breakSub(type, q); return;
+        }
+        if (sh.single) {                                                    // Missile / Dandelion: straight out from the petal
+          spawnProjectile({ type, owner: p.id, src: q, x: p.x + Math.cos(aim) * pr, y: p.y + Math.sin(aim) * pr,
+            vx: Math.cos(aim) * sh.speed + pvx, vy: Math.sin(aim) * sh.speed + pvy, ang: aim,
+            r: def.radius * 0.9, dmg: def.damage, hp: sh.health, life: sh.life, poison: sh.poison || def.poison });
+          breakSub(type, q); return;
+        }
+        const base0 = rand(0, TAU);                                         // Peas: random first angle
         for (let k = 0; k < sh.count; k++) {
           const ang = base0 + k * TAU / sh.count;
-          spawnProjectile({ type, owner: p.id, src: q, x: q.x, y: q.y, vx: Math.cos(ang) * sh.speed, vy: Math.sin(ang) * sh.speed,
+          spawnProjectile({ type, owner: p.id, src: q, x: q.x, y: q.y, vx: Math.cos(ang) * sh.speed + pvx, vy: Math.sin(ang) * sh.speed + pvy, ang,
             r: def.radius * (sh.single ? 0.9 : 0.7), dmg: def.damage, hp: sh.health, life: sh.life, poison: sh.poison || (sh.single ? def.poison : null) });
         }
         breakSub(type, q); return;
@@ -1064,7 +1093,7 @@ function sendState(now) {
       t: 's', players: plist,
       mobs: [...mobs.values()].filter(m => mobs.has(m.id) && near(m)).map(m => [m.id, m.type, Math.round(m.x), Math.round(m.y), +m.angle.toFixed(2), Math.round(m.hp / m.maxHp * 1000) / 10, Math.round(m.r), m.head ? 1 : 0, m.fl === tickNo ? 1 : 0]),
       webs: [...webs.values()].filter(near).map(w => [w.id, Math.round(w.x), Math.round(w.y), w.r]),
-      shots: [...projectiles.values()].filter(near).map(s => [s.id, s.type, Math.round(s.x), Math.round(s.y), +Math.atan2(s.vy, s.vx).toFixed(2)]),
+      shots: [...projectiles.values()].filter(near).map(s => [s.id, s.type, Math.round(s.x), Math.round(s.y), +(s.ang ?? Math.atan2(s.vy, s.vx)).toFixed(2), Math.round(s.vx), Math.round(s.vy), s.gone ? 1 : 0]),
       drops: [...drops.values()].filter(near).map(d => [d.id, d.type, Math.round(d.x), Math.round(d.y), Math.round(d.expires - now), d.ox, d.oy]),
       me: { xp: Math.round(p.xp), next: xpForLevel(p.level), vis: p.vision || 1,
             ol: p.overleveled ? +Math.min(1, Math.max(0.001, p.olT / S.flower.overlevelGrace)).toFixed(3) : 0,
@@ -1082,7 +1111,12 @@ function slotSet(p, row, i, type) {
 const validSlot = (p, row, i) => Number.isInteger(i) && i >= 0 && (row === 'e' ? i < p.petals.length : row === 'b' ? i < p.bench.length : false);
 function swapSlots(p, a, b) {
   if (!validSlot(p, a.row, a.i) || !validSlot(p, b.row, b.i)) return;
-  if (a.row === b.row) { const arr = a.row === 'e' ? p.petals : p.bench; [arr[a.i], arr[b.i]] = [arr[b.i], arr[a.i]]; return; }
+  if (a.row === b.row) {
+    const arr = a.row === 'e' ? p.petals : p.bench; [arr[a.i], arr[b.i]] = [arr[b.i], arr[a.i]];
+    // rearranging the loadout: the moved petals respawn and load back in, like any newly equipped petal
+    if (a.row === 'e') for (const i of [a.i, b.i]) if (arr[i]) arr[i] = makeSlot(arr[i].type, true);
+    return;
+  }
   const ta = slotGet(p, a.row, a.i), tb = slotGet(p, b.row, b.i);
   slotSet(p, a.row, a.i, tb); slotSet(p, b.row, b.i, ta);
 }

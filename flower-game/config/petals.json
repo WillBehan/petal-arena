@@ -313,9 +313,10 @@
     "shoot": {
       "count": 1,
       "health": 10,
-      "speed": 520,
-      "life": 1.2,
-      "single": true
+      "speed": 1260,
+      "life": 0.5,
+      "single": true,
+      "lead": 0.145
     }
   },
   "cactusRare": {
@@ -329,7 +330,8 @@
     "color": "#5fbf5f",
     "outline": "#3f913f",
     "shape": "cactus",
-    "hpBonus": 20
+    "hpBonus": 20,
+    "spot": "#2f6e2f"
   },
   "egg": {
     "name": "Egg",
@@ -353,8 +355,8 @@
     "reload": 1,
     "radius": 10,
     "trashXp": 200,
-    "color": "#a35fd6",
-    "outline": "#7a3fae",
+    "color": "#9f5fbf",
+    "outline": "#763f91",
     "shape": "cactus",
     "hpBonus": 20,
     "poison": [
@@ -364,7 +366,8 @@
     "toxic": [
       40,
       4.44
-    ]
+    ],
+    "spot": "#592f6e"
   },
   "eggLegendary": {
     "name": "Egg",
@@ -394,7 +397,8 @@
     "shape": "cactus",
     "hpBonus": 13.34,
     "count": 3,
-    "cluster": true
+    "cluster": true,
+    "spot": "#2f6e2f"
   },
   "peasLegendary": {
     "name": "Peas",
@@ -451,9 +455,10 @@
     "shoot": {
       "count": 1,
       "health": 10,
-      "speed": 480,
-      "life": 1,
-      "single": true
+      "speed": 1150,
+      "life": 0.42,
+      "single": true,
+      "lead": 0.15
     },
     "noHeal": 10
   },
@@ -471,9 +476,10 @@
     "shoot": {
       "count": 1,
       "health": 5,
-      "speed": 380,
-      "life": 0.45,
-      "single": true
+      "speed": 912,
+      "life": 0.19,
+      "single": true,
+      "lead": 0.14
     },
     "web": {
       "radius": 56,
@@ -497,9 +503,10 @@
     "shoot": {
       "count": 1,
       "health": 5,
-      "speed": 380,
-      "life": 0.45,
-      "single": true
+      "speed": 912,
+      "life": 0.19,
+      "single": true,
+      "lead": 0.14
     },
     "web": {
       "radius": 56,
@@ -567,9 +574,10 @@
     "shoot": {
       "count": 1,
       "health": 10,
-      "speed": 520,
-      "life": 1.2,
-      "single": true
+      "speed": 1260,
+      "life": 0.5,
+      "single": true,
+      "lead": 0.12
     },
     "poison": [
       40,

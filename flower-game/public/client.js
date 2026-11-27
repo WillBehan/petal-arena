@@ -123,12 +123,21 @@ function onState(m) {
 
   wview = m.webs || [];
   const sseen = new Set();
-  for (const [id, type, x, y, ang] of m.shots || []) {
+  // Shots move smoothly at their real speed between updates (no stutter). They're shown one server
+  // tick behind, so a new one starts right at the spot in the ring it was fired from. One that hit something pops (white, then red, swelling as it
+  // fades); one that just ran out of range fades away.
+  for (const [id, type, x, y, ang, vx = 0, vy = 0, hit] of m.shots || []) {
     sseen.add(id);
-    if (!sview[id]) sview[id] = { type, x, y, ang: ang || 0 };
-    sview[id].tx = x; sview[id].ty = y;
+    let s = sview[id];
+    if (!s) s = sview[id] = { type, x: x - vx * 0.04, y: y - vy * 0.04, ang: ang || 0 };
+    Object.assign(s, { sx: x, sy: y, vx, vy, at: t, ang: ang || 0 });
+    if (hit) { ghosts.push({ kind: 'shot', s, hit: true, t0: t }); delete sview[id]; }
   }
-  for (const id in sview) if (!sseen.has(+id)) delete sview[id];
+  for (const id in sview) if (!sseen.has(+id)) {
+    const s = sview[id], sd = PETALS[s.type] || {};
+    if (!sd.web) ghosts.push({ kind: 'shot', s, hit: false, t0: t });   // (a Web turns into its sticky patch instead)
+    delete sview[id];
+  }
   const dseen = new Set();
   for (const [id, type, x, y, left, ox, oy] of m.drops) {
     dseen.add(id);
@@ -145,7 +154,7 @@ function onState(m) {
   }
   // New items landing in my bench pop in
   if (state.me && m.me) m.me.bench.forEach((b, i) => { if (b && !state.me.bench[i] && !inv.pops[i] && !inv.animTo('b', i)) inv.pops[i] = t; });
-  state = m;
+  state = m; state.recvT = now();                         // when this update arrived (for lining up the petal ring)
 }
 
 // ---------- Inventory ----------
@@ -326,6 +335,7 @@ function shade(h, f) { const [r, g, b] = rgb(h); return `rgb(${r * f | 0},${g * 
 function col(h, f) {
   if (!f) return h;
   const [r, g, b] = rgb(h);
+  if (f < 0) return `rgb(${r + (255 - r) * -f | 0},${g + (255 - g) * -f | 0},${b + (255 - b) * -f | 0})`;   // negative = white flash
   return `rgb(${r + (255 - r) * f | 0},${g + (60 - g) * f | 0},${b + (60 - b) * f | 0})`;
 }
 function seeded(id) { let s = id * 9301 + 49297; return () => ((s = (s * 9301 + 49297) % 233280) / 233280); }
@@ -395,7 +405,7 @@ function drawPetal(x, y, type, scale = 1, angle = 0, alpha = 1, flash = 0, singl
     ctx.moveTo(r * 1.5, 0); ctx.lineTo(-r * 0.9, -r * 0.6); ctx.lineTo(-r * 0.5, 0); ctx.lineTo(-r * 0.9, r * 0.6); ctx.closePath(); ctx.fill(); ctx.stroke();
   } else if (d.shape === 'cactus') {                     // Cactus: round with little spikes
     ctx.arc(0, 0, r, 0, TAU); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = col(d.rarity === 'epic' ? '#8a5aa8' : '#2f6e2f', flash);
+    ctx.fillStyle = col(d.spot || '#2f6e2f', flash);               // the dots: a darker shade of the cactus's own colour
     for (let i = 0; i < 8; i++) { const a = i / 8 * TAU; ctx.beginPath(); ctx.arc(Math.cos(a) * r * 0.6, Math.sin(a) * r * 0.6, r * 0.13, 0, TAU); ctx.fill(); }
   } else if (d.shape === 'web') {                        // Web: small spun web
     ctx.arc(0, 0, r, 0, TAU); ctx.fill(); ctx.stroke();
@@ -490,7 +500,7 @@ function drawFlower(p, x, y, isMe, v) {
   ctx.restore();
   if (p.d) return;
   label(p.n, x, y - r - 14, 15, 'center');
-  if (!isMe || v.hp < p.mh - 0.5) hpBar(x, y + r + 12, 54, v.hp / p.mh);
+  if (v.hp < p.mh - 0.5) hpBar(x, y + r + 12, 54, v.hp / p.mh);       // only shown when hurt (you, players and bots)
 }
 function hpBar(x, y, w, frac) {
   frac = Math.max(0, Math.min(1, frac));
@@ -877,8 +887,12 @@ function frame(ts) {
     const v = view[p.id]; pseen.add(String(p.id));
     if (Math.hypot(v.x - p.x, v.y - p.y) > 400) { v.x = p.x; v.y = p.y; }
     v.x += (p.x - v.x) * kPos; v.y += (p.y - v.y) * kPos; v.pr += (p.pr - v.pr) * kPos;
+    // Petal ring: spin locally, but line up with where the server's ring is RIGHT NOW - its last
+    // angle moved on by the time since that update arrived. (Lining up with the stale angle made the
+    // ring you see trail behind the real one, so shots seemed to start from the wrong spot.)
     v.ang += SPIN * (p.sp ?? 1) * (paused ? 0 : dt);   // spin (frozen while paused)
-    v.ang += angDiff(v.ang, p.pa) * (1 - Math.exp(-dt * 4));
+    const paNow = p.pa + (paused ? 0 : SPIN * (p.sp ?? 1) * Math.min(0.25, t - (state.recvT || t)));
+    v.ang += angDiff(v.ang, paNow) * (1 - Math.exp(-dt * 10));
     v.hp += (p.hp - v.hp) * kHp;                           // health drains/fills like liquid
     v.flash *= kFlash; if (v.flash < 0.02) v.flash = 0;
   }
@@ -912,8 +926,17 @@ function frame(ts) {
   }
   // Ghosts: dying mobs fade + swell, picked-up drops fly into the flower
   for (let i = ghosts.length - 1; i >= 0; i--) {
-    const g = ghosts[i], k = (t - g.t0) / (g.kind === 'mob' ? 0.22 : 0.2);
+    const g = ghosts[i], k = (t - g.t0) / (g.kind === 'mob' ? 0.22 : g.kind === 'shot' ? (g.hit ? 0.16 : 0.12) : 0.2);
     if (k >= 1) { ghosts.splice(i, 1); continue; }
+    if (g.kind === 'shot') {
+      // drifts on a little, slowing down, while it swells and fades
+      const s = g.s, e = 1 - Math.exp(-(t - g.t0) * 12), sd = PETALS[s.type] || {};
+      const x = s.x + s.vx * e / 12, y = s.y + s.vy * e / 12;
+      const fl = g.hit ? (t - g.t0 < 0.025 ? -1 : 0.9) : 0;                 // one frame white, then red
+      if (s.type === 'hornetMissile') drawDart(x + ox, y + oy, s.ang);
+      else drawPetal(x + ox, y + oy, s.type, (sd.shape === 'missile' || sd.drop ? 1 : 0.7) * (1 + k * 0.4), s.ang, 1 - k, fl, true);
+      continue;
+    }
     if (g.kind === 'mob') { g.v.flash *= kFlash; drawMob(g.v, g.v.x + ox, g.v.y + oy, 1 - k, 1 + k * 0.35); }
     else {
       const tgt = g.to && view[g.to], e = ease(k);
@@ -955,7 +978,10 @@ function frame(ts) {
     drawFlower(p, sx, sy, p.id === myId, v);
   }
   // Pea projectiles in flight
-  for (const s of Object.values(sview)) { s.x += (s.tx - s.x) * kPos; s.y += (s.ty - s.y) * kPos;
+  for (const s of Object.values(sview)) {
+    const ahead = (paused ? 0 : Math.min(0.08, t - s.at)) - 0.04, kS = 1 - Math.exp(-dt * 10);
+    if (!paused) { s.x += s.vx * dt; s.y += s.vy * dt; }
+    s.x += (s.sx + s.vx * ahead - s.x) * kS; s.y += (s.sy + s.vy * ahead - s.y) * kS;
     if (s.type === 'hornetMissile') { drawDart(s.x + ox, s.y + oy, s.ang); continue; }
     const sd = PETALS[s.type] || {};
     drawPetal(s.x + ox, s.y + oy, s.type, sd.shape === 'missile' || sd.drop ? 1 : 0.7, s.ang, 1, 0, true); }
