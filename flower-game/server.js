@@ -394,6 +394,14 @@ function flowerBodyDamage(p) {
   const [l0, l1] = S.flower.pvpBodyDamageLevels;
   return S.flower.bodyDamage * clamp((p.level - l0) / (l1 - l0), 0, 1);
 }
+// Bots get extra toughness against mobs (never against players, so you can still kill them):
+// a lot more when no real player is around to see them, a bit less when someone is nearby.
+// Otherwise the Hard and ? zones wipe them out while nobody's watching.
+function botMobShield(p) {
+  const B = S.bots || {}, near = B.mobShieldRange ?? 2000;
+  for (const o of players.values()) if (!o.bot && !o.dead && o.joined && Math.hypot(o.x - p.x, o.y - p.y) < near) return B.mobDamageNearPlayers ?? 0.6;
+  return B.mobDamageAlone ?? 0.3;
+}
 function hurt(target, amount, attacker, isMob, noReflect = false, quiet = false) {
   if (amount <= 0) return;
   if (!quiet) target.fl = tickNo;                // the client flashes it red this tick
@@ -418,6 +426,7 @@ function hurt(target, amount, attacker, isMob, noReflect = false, quiet = false)
     return;
   }
   if (target.dead) return;
+  if (target.bot && !(attacker && attacker.ws)) amount *= botMobShield(target);   // mobs hurt bots less (players don't)
   if (target.bot && attacker && attacker.ws && !attacker.bot) { target.brain.hitBy = attacker.id; target.brain.hitAt = gameNow(); }
   // Salt: a flower hurting you takes part of that damage back (doesn't bounce back and forth)
   if (!noReflect && target.salt && !(target.bot && attacker && attacker.bot) && attacker && attacker.ws && attacker !== target) hurt(attacker, amount * target.salt, target, false, true);
@@ -977,7 +986,7 @@ function tick() {
       if (!q.alive || !mobs.has(m.id)) continue;
       const def = PETALS[type];
       if (dist2(q, m) < (def.radius + m.r) ** 2 && pairReady(`q${p.id}_${m.id}_${qi}`, now, P.hitCooldown)) {
-        q.hp -= mdef.damage; p.immuneUntil = 0;           // touching a mob ends spawn protection
+        q.hp -= mdef.damage * (p.bot ? botMobShield(p) : 1); p.immuneUntil = 0;   // touching a mob ends spawn protection (bots' petals are tougher against mobs too)
         if (q.hp <= 0) breakSub(type, q);
         if (!mdef.stationary) { const d = Math.sqrt(dist2(q, m)) || 1; const kb = S.mobs.knockback * heft(m) * (def.knockbackMul || 1) /* Heaviest shoves harder */; m.kx += (m.x - q.x) / d * kb; m.ky += (m.y - q.y) / d * kb; m.cv = (m.cv || 0) * (1 - 0.5 * heft(m)); }
         hitFx(def, m, p, now);
@@ -1175,10 +1184,11 @@ wss.on('connection', ws => {
 populate();
 // ---------- Bots ----------
 const bots = require('./bots.js')({ S, MOBS, PETALS, RANK, players, mobs, drops, projectiles, zoneBounds, MAP_W, MAP_H,
-  spawn, swapSlots, trashSlot, slotCount, zoneForLevel, gameNow, makeSlot, uniqueTaken, nextId: () => 1e6 + nextPlayerId++ });
+  spawn, swapSlots, trashSlot, slotCount, zoneForLevel, xpForLevel, gameNow, makeSlot, uniqueTaken, nextId: () => 1e6 + nextPlayerId++ });
 
 setInterval(populate, S.mobs.respawnInterval * 1000);
 setInterval(tick, 1000 / S.tickRate);
+S.port = +process.env.PORT || S.port;   // hosting sites pick the port
 server.listen(S.port, () => {
   const ips = Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
   console.log('\n🌼 Flower Game server is running!');

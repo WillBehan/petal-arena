@@ -115,7 +115,7 @@ module.exports = function createBots(api) {
   // ---------- Skill ----------
   // 0.1 = brand new player, 1 = very good. Everything about how a bot plays scales with it.
   function makeSkill() {
-    const s = rand(0.1, 1), aggr = rand(0, 1);
+    const s = rand(0.4, 1), aggr = rand(0, 1);                         // (no real beginners: the outer zones need some skill)
     return {
       s, aggr,                           // aggr: 0 = avoids fights, 1 = picks fights it might lose (not tied to skill)
       mood: aggr > 0.75 ? 'aggressive' : aggr > 0.45 ? 'bold' : aggr > 0.2 ? 'cautious' : 'timid',
@@ -123,9 +123,9 @@ module.exports = function createBots(api) {
       reaction: 0.6 - 0.45 * s,          // seconds before it notices changes
       aimErr: (1 - s) * 40,              // how far off it stands from the ideal spot (px)
       angNoise: (1 - s) * 0.3,           // wobble in its steering (radians)
-      dodge: 0.15 + 0.75 * s,            // chance to sidestep a Hornet missile it sees coming
-      flee: 0.12 + 0.1 * s,              // only runs below this much health, and only from a swarm
-      heal: 0.45 - 0.15 * s,             // takes a healing break below this (good players keep farming while Roses work)
+      dodge: 0.35 + 0.6 * s,            // chance to sidestep a Hornet missile it sees coming
+      flee: 0.2 + 0.1 * s,              // only runs below this much health, and only from a swarm
+      heal: 0.55 - 0.15 * s,             // takes a healing break below this (good players keep farming while Roses work)
       sloppy: (1 - s) * 0.25,            // chance to forget to attack for a moment
       equipT: 2.5 - 1.5 * s,             // how often it rethinks its loadout (s)
       actionT: 0.7 - 0.45 * s,           // time per petal swap / sell (s)
@@ -140,34 +140,92 @@ module.exports = function createBots(api) {
     'Petalgeist', 'Vine Dining', 'Bee Friend', 'Nectar Hector', 'Clover Rover', 'Poppy Seed', 'Orchid Ace', 'Root Toot', 'Blossom Possum'];
   const bots = [];
   // ---------- Head start (only for the bots there when the server starts) ----------
-  // The first bots are spread over the zones (4 in each with 16 bots) at random levels from 1 to 45,
-  // already carrying about as much of their build as a player of that level would have found:
-  // the Starter early on, then more and more real petals of their goal build (rarer ones the
-  // higher the zone), stand-ins for what they're still missing.
-  const CAP = [RANK.rare, RANK.epic, RANK.legendary, RANK.legendary];   // best rarity a bot can start with, per zone
+  // The first bots are spread over the zones (4 in each with 16 bots) at random levels from 1 to 45.
+  // Instead of handing them petals, each one quickly "lives" its run on paper: level by level it
+  // farms the zone it would be in (mobs picked like it picks them in game: worth more points per
+  // second, more often), every kill rolls that mob's real drop chances from mobs.json, and it keeps
+  // or sells what it finds the same way it does in game (selling gives points too). Deaths happen
+  // now and then, like for a player: the best petals are lost and it drops back to 3/4 of its level.
+  // So what it spawns with matches what a bot of that level would really have.
+  const XPM = (S.leveling && S.leveling.xpMultiplier) || 1;
+  const SIM_DEATHS = (BS.simDeathsPerLevel ?? 0.06);                    // chance per level of dying on the way
+  function simPool(zone) {
+    const list = [];
+    for (const [type, def] of Object.entries(MOBS)) {
+      const z = def.zones && def.zones[zone]; if (!z || type === 'square') continue;
+      const n = (z[0] + z[1]) / 2 * (def.spawnChance ?? 1); if (n <= 0) continue;
+      const { pts, hp } = mobPoints(type);
+      list.push({ type, w: n * Math.sqrt(pts / Math.max(1, hp)) });
+    }
+    return list;
+  }
+  const POOLS = {};
+  function simKill(type, got, depth = 0) {
+    const def = MOBS[type]; let xp = 0;
+    const times = def.segments || 1;
+    for (let k = 0; k < times; k++) {
+      xp += (def.xp || 0) * XPM;
+      for (const [t, c] of Object.entries(def.drops || {})) if (PETALS[t] && PETALS[t].rarity !== 'unique' && Math.random() < c) got.push(t);
+    }
+    if (def.releases && depth < 2) for (const [t, n] of Object.entries(def.releases)) for (let i = 0; i < n; i++) xp += simKill(t, got, depth + 1);
+    if (def.queenAt && MOBS.queenAnt && depth < 2) xp += simKill('queenAnt', got, depth + 1);
+    return xp;
+  }
+  function simLife(p, target) {
+    const b = p.brain, cap = () => api.slotCount(level) + S.flower.benchSlots;
+    let level = 1, xp = 0, inv = [];
+    const fake = { brain: b, get level() { return level; }, petals: [], bench: [] };
+    const sync = () => { fake.petals = inv.map(t => ({ type: t })); fake.bench = []; };
+    const gain = v => { xp += v; while (xp >= api.xpForLevel(level)) { xp -= api.xpForLevel(level); level++; } };
+    // keep what the current and goal builds use, ~2 Roses + spares, never sell Legendaries; sell the rest
+    const tidy = () => {
+      sync(); b.active = chooseActive(fake);
+      const n = api.slotCount(level), keep = {}, need = t => { keep[t] = (keep[t] || 0) + 1; };
+      assign(b.active, n, inv).out.forEach(t => t && need(t));
+      const goalUse = {}; assign(b.goal, 8, inv).out.forEach(t => { if (t) goalUse[t] = (goalUse[t] || 0) + 1; });
+      for (const [t, c] of Object.entries(goalUse)) keep[t] = Math.max(keep[t] || 0, c);
+      const heals = inv.filter(isHeal).sort((x, y) => petalValue(y) - petalValue(x)).slice(0, killish(b) ? 6 : 4);
+      heals.forEach(t => { if ((keep[t] || 0) < heals.filter(h => h === t).length) need(t); });
+      const kept = [], sold = [];
+      for (const t of [...inv].sort((x, y) => petalValue(y) - petalValue(x))) {
+        if (keep[t] > 0) { keep[t]--; kept.push(t); }
+        else if (PETALS[t].rarity === 'legendary') kept.push(t);
+        else sold.push(t);
+      }
+      // still too many: sell the least valuable (not Legendaries)
+      while (kept.length > cap()) { const i = kept.map((t, i) => i).filter(i => PETALS[kept[i]].rarity !== 'legendary').pop(); if (i == null) break; sold.push(kept.splice(i, 1)[0]); }
+      inv = kept;
+      for (const t of sold) if (t !== 'basic') gain((PETALS[t].trashXp || 0) * XPM);
+    };
+    let deathsLeft = 3, lastLevel = 1, guard = 0;
+    while (level < target && guard++ < 60000) {
+      const zone = api.zoneForLevel(level), pool = POOLS[zone] || (POOLS[zone] = simPool(zone));
+      if (!pool.length) break;
+      let r = Math.random() * pool.reduce((a, o) => a + o.w, 0), pick = pool[0];
+      for (const o of pool) if ((r -= o.w) <= 0) { pick = o; break; }
+      const got = []; gain(simKill(pick.type, got));
+      inv.push(...got);
+      if (got.length || guard % 20 === 0) tidy();
+      if (level > lastLevel) {
+        for (let L = lastLevel; L < level; L++) if (deathsLeft > 0 && L >= 8 && Math.random() < SIM_DEATHS) {
+          // died: the 3 best petals are gone, back to 3/4 of the level
+          deathsLeft--; inv.sort((x, y) => petalValue(y) - petalValue(x)); inv.splice(0, 3);
+          level = Math.max(1, Math.floor(level * 0.75)); xp = 0; break;
+        }
+        lastLevel = level;
+      }
+    }
+    level = Math.min(level, target);
+    tidy();
+    const n = api.slotCount(level), load = assign(b.active, n, inv).out.slice(0, n);
+    const left = [...inv]; for (const t of load) { const i = left.indexOf(t); if (t && i >= 0) left.splice(i, 1); }
+    return { level, petals: load.map(t => t || 'basic'), bench: left.sort((x, y) => petalValue(y) - petalValue(x)).slice(0, S.flower.benchSlots) };
+  }
   function headStart(p, zi) {
     const lo = [1, 15, 30, 45][zi] ?? 45, hi = [14, 29, 44, 45][zi] ?? 45;
-    const level = Math.floor(rand(lo, hi + 1)), n = api.slotCount(level), b = p.brain;
-    const ok = t => t && PETALS[t] && RANK[PETALS[t].rarity] <= CAP[Math.min(zi, 3)];
-    // how far along its goal build it is: none in Easy, growing through Medium and Hard
-    const f = clamp((level - 14) / 34 + rand(-0.12, 0.12), 0, 0.95);
-    let build = level < 10 ? STEP['Starter'] : level < 22 ? (b.skill.aggr > 0.5 ? STEP['Killing Strat'] : STEP['Twin Faster']) : b.goal;
-    if (build === b.goal && f < 0.35 && b.goal.stepping && STEP[b.goal.stepping]) build = STEP[b.goal.stepping];   // hard builds go through their stepping stone
-    const pickFam = (fam, real) => {
-      const F = FAM[fam]; if (!F) return 'basic';
-      if (F.heal) { const r = F.petals.filter(ok); return (Math.random() < f * 0.6 ? r[0] : r[r.length - 1]) || 'rose'; }   // healing: Roses, better ones further along
-      const r = Math.random() < real ? F.petals.filter(ok) : [];
-      if (r.length) return Math.random() < f ? r[0] : r[r.length - 1];               // better versions further along
-      return F.standIns.find(ok) || (level >= 8 ? 'heavy' : 'basic');
-    };
-    const real = build === b.goal ? 0.35 + f : 0.5 + level / 30;
-    const petals = slotsFor(build, n).map(i => pickFam(build.slots[i], real));
-    // early on, still a Basic or two left
-    for (let i = 0; i < petals.length; i++) if (level < 6 && i > 1 && Math.random() < 0.6 - level / 10) petals[i] = 'basic';
-    const bench = [];
-    if (b.goal.style === 'kill' || b.goal.style === 'lean-kill') bench.push('rose', 'rose');                                     // killing builds carry spare Roses
-    if (build !== b.goal && level >= 22) b.goal.slots.slice(0, 3).forEach(fm => { const t = pickFam(fm, f); if (t !== 'basic') bench.push(t); });
-    return { level, zone: ZONES[Math.min(zi, ZONES.length - 1)], petals: petals.map(t => ok(t) || t === 'basic' ? t : 'basic'), bench };
+    const target = Math.floor(rand(lo, hi + 1));
+    const r = simLife(p, target);
+    return { level: r.level, zone: ZONES[Math.min(zi, ZONES.length - 1)], petals: r.petals, bench: r.bench };
   }
   function addBot(zi) {
     const used = new Set([...players.values()].map(p => p.name));
@@ -494,6 +552,12 @@ module.exports = function createBots(api) {
       // getting away comes before farming or looting
       const closing = dist(foe, p) < 380 && ((foe.vx || 0) * (p.x - foe.x) + (foe.vy || 0) * (p.y - foe.y)) / (dist(foe, p) || 1) > 120;
       if (b.foeMode !== 'fight' && ((b.hitBy === foe.id && now - b.hitAt < 8) || closing)) b.foeMode = 'run';
+      // No ganging up: at most 2 bots (settings: bots.maxChasers) go after the same player. Any
+      // other bot leaves them alone - and keeps clear if that player is hitting it.
+      if (b.foeMode === 'fight' && !fighting) {                         // (one already in the fight stays in it)
+        const chasers = bots.filter(o => o !== p && !o.dead && o.brain.foe === foe.id && o.brain.foeMode === 'fight').length;
+        if (chasers >= (BS.maxChasers ?? 2)) b.foeMode = b.hitBy === foe.id && now - b.hitAt < 6 ? 'run' : null;
+      }
       if (b.foeMode) { b.foe = foe.id; b.foeAct = foe; } else b.foe = null;
       b.chance = ch;
     } else { b.foe = null; b.foeMode = null; }

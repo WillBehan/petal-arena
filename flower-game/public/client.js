@@ -33,7 +33,7 @@ function join() {
   if (ws && ws.readyState <= 1) return;
   const name = $('name').value;
   document.activeElement.blur();
-  ws = new WebSocket(`ws://${location.host}`);
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);   // wss when opened through an https link (e.g. a tunnel or host)
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name, start: takeCustomStart() }));
   ws.onmessage = e => {
     const m = JSON.parse(e.data);

@@ -23,6 +23,14 @@ npm start
 ```
 Then open **http://localhost:3000**.
 
+### Playing with friends on other wifi
+The quickest way is a free Cloudflare tunnel, which gives you a public link to the game running on your computer:
+1. Install it once (Mac): `brew install cloudflared` (needs [Homebrew](https://brew.sh)).
+2. Start the game as usual, then in a second Terminal window run `cloudflared tunnel --url http://localhost:3000`.
+3. It prints a link ending in `.trycloudflare.com`. Send it to your friends; they open it and press Play. Play on `http://localhost:3000` yourself (less lag).
+
+Your computer is the server: keep it awake with both windows open. The link changes each time you start the tunnel. The game also reads a `PORT` setting from the environment, so it can be put on a hosting site later.
+
 ### Playing with friends on the same wifi
 When the server starts it prints a **Friends** address, for example:
 ```
@@ -85,7 +93,8 @@ Poison (Iris, Iris Missile, Epic/Legendary Peas, Epic Cactus), healing (Rose, Le
 Computer-controlled flowers (a blue dot with their name on the map) farm the world alongside you, following the same rules as players. Each bot:
 - picks a goal build from `config/builds.json` (the florr.io wiki's build tier list plus a few extra builds), starts with healing and Heavies, plays the "Killing Strat" (2 Roses, 3 Stingers, Iris) in Medium, and works towards its goal, using stand-in petals until it finds the real ones. Hard-to-get builds go through an easier stepping-stone build first (e.g. Wing Faster);
 - farms for points like a player: picks the mobs worth the most points per second (and those that drop what it's missing), circles them right at petal range with petals out, picks up everything (it goes out of its way for rare-or-better drops, like the petals a flower leaves when it dies) and sells what it doesn't need straight away (never Legendaries or Uniques), plays farming builds like Twin Faster in between, clears out whatever chases it, and dodges Hornet missiles;
-- has its own skill level, from beginner to expert: reaction time, accuracy, dodging and how greedy it is all depend on it;
+- has its own skill level, from okay to expert: reaction time, accuracy, dodging and how greedy it is all depend on it. It heals and backs off earlier than a careless player would;
+- is tougher against mobs (never against players, so you can still kill it): mobs do 30% of their usual damage to a bot and its petals when no player is within 2,000 units, and 60% when someone is nearby. That keeps bots alive in Hard and ? while nobody's watching;
 - has its own aggression, from timid to aggressive (not tied to skill). It picks builds that match its temper: each build is tagged kill, leaning kill, hybrid, leaning farm or farm, and aggressive bots go for killing builds, calm ones for farming builds, the ones in between for hybrids. When you get close it sizes you up (its health and petals against yours): it only starts a fight when it's clearly stronger than you (a super aggressive bot will start one on worse odds), keeps away if it would likely lose, and otherwise leaves you alone. If you hit it, it fights back if the odds suit its temper (a timid bot only when it's very likely to win, an aggressive one even when it's unlikely) and runs otherwise. Staying alive comes first: when it's about to die it gets away from whatever is hurting it, and it drops a chase it can't finish (too high a level for the zone, petals used up, getting hurt, being outrun, or no progress);
 - on a killing build (weaker against mobs) carries extra Roses to swap in and is more careful with mobs;
 - moves up zones by its petals as well as its level (2 Roses and no Basics is enough for Medium, a finished build for Hard);
@@ -93,11 +102,12 @@ Computer-controlled flowers (a blue dot with their name on the map) farm the wor
 - is bolder with players carrying petals it wants (or good petals in general), but still checks its odds first;
 - uses good petals it picks up even if its build doesn't call for them (an Epic Cactus takes a Twin's place in Twin Faster, and it builds around it);
 - shoots Missiles, Dandelions and Webs on purpose: it holds attack only when a shot would actually hit, allowing for its own movement and the target's (better bots allow for more), and only throws Webs when the target is about where they land;
-- never fights other bots (yet). Bots still race everyone to drops.
+- never fights other bots (yet). Bots still race everyone to drops;
+- doesn't gang up on you: at most 2 bots go after the same player at once. Any other bot leaves you alone, and if you hit it, it backs off instead of joining in.
 
-When the server starts, the bots are spread over the zones (4 in each with 16 bots) at random levels from 1 to 45. Each one starts with about the petals a player of that level would have found for its build: the Starter early on, then more and more of its goal build (rarer petals the further right the zone), with stand-ins for what it's still missing. Bots that die later start over like players do.
+When the server starts, the bots are spread over the zones (4 in each with 16 bots) at random levels from 1 to 45. Before it appears, each one quickly "lives" its run on paper: level by level it farms the zone it would be in, every kill rolls that mob's real drop chances from `mobs.json`, it keeps or sells what it finds the way it does in game, and now and then it dies and loses its best petals. So it spawns with what a bot of that level would really have (a level 45 bot mostly has Rares, a few Epics and only rarely a Legendary), and it stays balanced if you change drop rates. Bots that die later start over like players do.
 
-Change how many bots there are with `"bots": { "count": 16 }` in `config/settings.json`.
+Bot settings are in `config/settings.json` under `"bots"`: `count` (how many), `maxChasers` (most bots that can go after one player), `mobDamageAlone` / `mobDamageNearPlayers` (how much of a mob's damage bots take with no player nearby / with one nearby) and `mobShieldRange` (how close counts as nearby).
 
 ---
 
