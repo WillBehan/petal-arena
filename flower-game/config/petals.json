@@ -565,7 +565,7 @@
     "rarity": "epic",
     "damage": 35,
     "health": 10,
-    "reload": 4,
+    "reload": 5,
     "radius": 10,
     "trashXp": 200,
     "color": "#b45fd0",

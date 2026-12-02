@@ -130,7 +130,7 @@ function spawn(p, start) {
     p.petals[0] = makeSlot('basicUnique', false);
   p.keep = [];
   // This run's stats (shown when you die) and the petals you sold
-  p.runStart = gameNow(); p.kills = {}; p.picked = {}; p.sold = [];
+  p.runStart = gameNow(); p.kills = {}; p.flowerKills = 0; p.picked = {}; p.sold = [];
   // Every petal you have during this run, for the respawn top-up
   p.history = [...p.petals.filter(Boolean).map(s => s.type), ...p.bench.filter(Boolean)].filter(t => t !== 'basic');
 }
@@ -204,7 +204,7 @@ function killPlayer(p, byName) {
   // the petal you picked up most
   const kills = Object.entries(p.kills || {}).filter(([, n]) => n >= 5).sort((a, b) => b[1] - a[1]).map(([t, n]) => [MOBS[t] ? MOBS[t].name : t, n]);
   const top = Object.entries(p.picked || {}).filter(([t]) => PETALS[t]).sort((a, b) => b[1] - a[1] || RANK[PETALS[b[0]].rarity] - RANK[PETALS[a[0]].rarity])[0];
-  const stats = { time: Math.round(tNow - (p.runStart ?? tNow)), score: p.score, level: p.level, kills, top: top ? { type: top[0], n: top[1] } : null };
+  const stats = { time: Math.round(tNow - (p.runStart ?? tNow)), score: p.score, level: p.level, kills, flowers: p.flowerKills || 0, top: top ? { type: top[0], n: top[1] } : null };
   p.score = 0;
   send(p, { t: 'dead', by: byName, level: p.respawnLevel, keep: p.keep, slots: slotCount(p.respawnLevel), stats });
 }
@@ -456,12 +456,14 @@ function flowerBodyDamage(p) {
 // Otherwise the Hard and ? zones wipe them out while nobody's watching.
 function botMobShield(p) {
   const B = S.bots || {}, near = B.mobShieldRange ?? 2000;
+  if (p.boss) return p.id === cursedId ? (B.boss?.mobDamageCursed ?? 0.12) : (B.boss?.mobDamage ?? 0.2);   // The Boss shrugs off mobs, even cursed
   for (const o of players.values()) if (!o.bot && !o.dead && o.joined && Math.hypot(o.x - p.x, o.y - p.y) < near) return B.mobDamageNearPlayers ?? 0.6;
   return B.mobDamageAlone ?? 0.3;
 }
 // The curse (level 60+) reaches a fixed area a bit bigger than a normal screen (flower.curseRange,
 // 1.2 = 20% further than the edge of the screen). It doesn't grow with Antennae or a bigger
 // window, so with Antennae there's a band at the edge where you see mobs that aren't coming.
+let cursedId = null;
 const CURSE_W = S.view.halfWidth * (S.flower.curseRange ?? 1.2), CURSE_H = S.view.halfHeight * (S.flower.curseRange ?? 1.2);
 function hurt(target, amount, attacker, isMob, noReflect = false, quiet = false) {
   if (amount <= 0) return;
@@ -499,6 +501,8 @@ function hurt(target, amount, attacker, isMob, noReflect = false, quiet = false)
     }
     // "You killed ___" banner for whoever got the kill (a pet's kill counts for its owner)
     const killer = attacker && (attacker.ws ? attacker : attacker.owner ? players.get(attacker.owner) : null);
+    target.killedBy = killer && killer !== target ? killer.id : null;
+    if (killer && killer !== target) killer.flowerKills = (killer.flowerKills || 0) + 1;
     if (killer && killer !== target && !killer.bot) send(killer, { t: 'kill', name: target.name });
     killPlayer(target, attacker ? (attacker.ws ? attacker.name : MOBS[attacker.type].name) : null);
   }
@@ -742,6 +746,8 @@ const pairHits = {};
 function pairReady(key, now, cd) { if ((pairHits[key] || 0) > now) return false; pairHits[key] = now + cd; return true; }
 
 function tick() {
+  // only the top player at level 60+ is cursed
+  cursedId = null; { let bs = -1; for (const p of players.values()) if (p.joined && !p.dead && p.level >= S.flower.curseLevel && p.score > bs) { bs = p.score; cursedId = p.id; } }
   tickNo++;
   // Paused: nothing moves; everyone still gets the (frozen) picture a few times a second
   if (paused) { if (tickNo % 5 === 0) sendState(gameNow()); return; }
@@ -793,7 +799,7 @@ function tick() {
       if (d.reflect) p.salt = d.reflect;                          // Salt (doesn't stack)
       if (d.toxic) p.toxic = d.toxic;                             // Epic Cactus: poisonous body
     }
-    p.maxHp = maxHpFor(p.level) + Math.round(hpBonus);
+    p.maxHp = Math.round((maxHpFor(p.level) + hpBonus) * (p.hpMul || 1));   // (hpMul: The Boss is a bit tougher)
     if (p.hp > p.maxHp) p.hp = p.maxHp;
     // Yin Yang (like the original): 1, 4 or 7 reverse the spin; 2 or 5 stop it; 0, 3 or 6 spin
     // normally; all 8 spin forwards super fast
@@ -947,10 +953,11 @@ function tick() {
       for (const p of live) { if ((p.immuneUntil || 0) > now) continue; const d = dist2(p, m); if (d < bd) { bd = d; best = p; } }
       if (best) m.target = best.id;
     }
-    // The curse: from level 60, every mob that can see you on your screen comes after you
-    if (!m.target && !m.leader) {
+    // The curse: from level 60, mobs just outside your screen come after you - but only the top
+    // player at 60+ (the highest score) carries it
+    if (!m.target && !m.leader && cursedId) {
       for (const p of live) {
-        if (p.level < S.flower.curseLevel || (p.immuneUntil || 0) > now) continue;
+        if (p.id !== cursedId || (p.immuneUntil || 0) > now) continue;
         if (Math.abs(p.x - m.x) < CURSE_W && Math.abs(p.y - m.y) < CURSE_H) { m.target = p.id; m.cursed = true; break; }
       }
     }

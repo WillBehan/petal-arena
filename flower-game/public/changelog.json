@@ -3,7 +3,12 @@
     "date": "December 2nd 2026",
     "changes": [
       "Added this Changelog to the title screen.",
-      "When you kill a flower, a \"You killed ___\" banner drops down at the top of the screen."
+      "When you kill a flower, a \"You killed ___\" banner drops down at the top of the screen.",
+      "The death screen shows how many flowers you killed.",
+      "Bots fight flowers 15% better, react straight away when you attack them, and farm properly in ? instead of standing around.",
+      "Iris Missile reloads 1 second slower.",
+      "The curse only reaches just past your screen, and only the top player at level 60+ is cursed.",
+      "The Boss is tougher, starts with a different loadout each time, and is a little more aggressive. Kill it and it comes back as plain \"The Boss\" like any other flower, out for revenge on you."
     ]
   },
   {

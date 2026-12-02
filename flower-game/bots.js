@@ -189,7 +189,7 @@ module.exports = function createBots(api) {
     const times = def.segments || 1;
     for (let k = 0; k < times; k++) {
       xp += (def.xp || 0) * XPM;
-      for (const [t, c] of Object.entries(def.drops || {})) if (PETALS[t] && PETALS[t].rarity !== 'unique' && Math.random() < c) got.push(t);
+      for (const [t, c] of Object.entries(def.drops || {})) if (PETALS[t] && PETALS[t].rarity !== 'unique' && Math.random() < c * (PETALS[t].rarity === 'epic' ? (BS.simEpicScale ?? 0.75) : 1)) got.push(t);   // (bots start with a few fewer Epics)
     }
     if (def.releases && depth < 2) for (const [t, n] of Object.entries(def.releases)) for (let i = 0; i < n; i++) xp += simKill(t, got, depth + 1);
     if (def.queenAt && MOBS.queenAnt && depth < 2) xp += simKill('queenAnt', got, depth + 1);
@@ -261,19 +261,30 @@ module.exports = function createBots(api) {
   // hit it and it fights back hard. It comes back 30 s after dying, back on top.
   const BOSS = BS.boss || {};
   const BOSS_NAME = BOSS.name || 'The Boss (I own you)';
-  const BOSS_PETALS = BOSS.petals || ['stingerLegendary', 'roseEpic', 'triplet', 'wing', 'heaviest', 'faster', 'roseRare', 'salt'];
-  const BOSS_BENCH = BOSS.bench || ['roseRare', 'wing', 'faster', 'yinYang', 'irisMissile'];
+  // Its loadout is different every server start: always an Epic Rose, one Legendary (Triple
+  // Stinger, Triple Cactus, Legendary Peas or Legendary Web), another Rose and 2-3 Epics, the
+  // rest good Rares, spread evenly around the ring
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  function bossLoadout(n) {
+    const leg = pick(BOSS.legendaries || ['stingerLegendary', 'cactusLegendary', 'peasLegendary', 'webLegendary']);
+    const epics = shuffle([...(BOSS.epics || ['heaviest', 'triplet', 'cactusEpic', 'peasEpic', 'irisMissile', 'yinYang'])]).slice(0, Math.random() < 0.5 ? 2 : 3);
+    const rares = shuffle([...(BOSS.rares || ['wing', 'faster', 'salt', 'bubble', 'missile', 'wing', 'faster'])]);
+    const out = ['roseEpic', leg, pick(['roseRare', 'rose']), ...epics];
+    while (out.length < n) out.push(rares.pop() || 'wing');
+    return spreadOut(out.slice(0, n));
+  }
   let boss = null;
   function bossStart() {
     const top = Math.max(0, ...[...players.values()].filter(o => o !== boss && o.joined).map(o => o.level || 0));
     const level = Math.max(BOSS.level || 55, top + 3);
-    return { level, zone: ZONES[ZONES.length - 1], petals: BOSS_PETALS.slice(0, api.slotCount(level)), bench: BOSS_BENCH.slice(0, S.flower.benchSlots) };
+    return { level, zone: ZONES[ZONES.length - 1], petals: bossLoadout(api.slotCount(level)), bench: shuffle(['roseRare', 'wing', 'faster', 'rose', 'missile']).slice(0, S.flower.benchSlots) };
   }
   function addBoss() {
     const p = {
       id: api.nextId(), ws: { readyState: 3, send() {} }, bot: true, boss: true, name: BOSS_NAME, level: 1, xp: 0, score: 0, joined: true, dead: true,
       input: { angle: 0, mag: 0, attack: false, defend: false }, petalAngle: 0, petalRadius: S.petals.orbitRadius,
-      petals: [], bench: [], ring: [], keep: [],
+      petals: [], bench: [], ring: [], keep: [], hpMul: BOSS.hpMul ?? 1.25,
     };
     const skill = makeSkill(1, 0.95); skill.mob = makeSkill(1, 0.95);
     const g = GOALS.find(x => x.style === 'hybrid') || GOALS[0];
@@ -530,10 +541,13 @@ module.exports = function createBots(api) {
   // How well a bot fights flowers depends a little on the zone: a bit worse in Medium, a touch
   // better in Hard, better again in ? (added to its skill; settings bots.zoneFightSkill)
   const ZFS = BS.zoneFightSkill || [0, -0.08, 0.04, 0.1];
+  // All bots also fight flowers 15% better than their base skill (settings bots.fightBoost)
+  const FB = BS.fightBoost ?? 1.15;
   function pvpSkill(b, zi) {
-    const d = ZFS[zi] ?? 0; if (!d) return b.skill;
+    const d = ZFS[zi] ?? 0;
+    if (!d && FB === 1) return b.skill;
     b.skill.z = b.skill.z || {};
-    return b.skill.z[zi] || (b.skill.z[zi] = Object.assign(makeSkill(clamp(b.skill.s + d, 0.05, 1), b.skill.aggr), { mob: b.skill.mob }));
+    return b.skill.z[zi] || (b.skill.z[zi] = Object.assign(makeSkill(clamp(b.skill.s * FB + d, 0.05, 1), b.skill.aggr), { mob: b.skill.mob }));
   }
   function think(p, now, live) {
     const b = p.brain, skP = pvpSkill(b, zoneIdxAt(p.x)), sk = b.skill.mob || b.skill, hp = p.hp / p.maxHp;   // sk: vs mobs, skP: vs flowers
@@ -599,10 +613,18 @@ module.exports = function createBots(api) {
     b.ignore = b.ignore || {};
     for (const o of live) {
       if (o.bot || o === p || o.dead) continue;
-      if (b.ignore[o.id] > now && !(b.hitBy === o.id && now - b.hitAt < 2)) continue;   // gave up on them recently
+      if (b.ignore[o.id] > now && !(b.hitBy === o.id && now - b.hitAt < 4)) continue;   // gave up on them recently (unless they're still hitting it)
       const d = dist(o, p), hitMe = b.hitBy === o.id && now - b.hitAt < 4;
       const reach = noticeRange(skP) + loot(p, o) * 800;                // notices players with good petals from further away
-      if (d < reach || (hitMe && d < 700) || (b.foe === o.id && d < reach * 1.6)) if (!foe || d < dist(foe, p)) foe = o;
+      if (d < reach || (hitMe && d < VIEW) || (b.foe === o.id && d < reach * 1.6)) {
+        const foeHits = foe && b.hitBy === foe.id && now - b.hitAt < 4;   // whoever is hitting it comes first, then the closest
+        if (!foe || (hitMe && !foeHits) || (hitMe === foeHits && d < dist(foe, p))) foe = o;
+      }
+    }
+    // The Boss, after being killed: whoever killed it is the target, wherever they are on the map
+    if (b.vengeance) {
+      const v = players.get(b.vengeance);
+      if (!v || !v.joined || v.dead) b.vengeance = null; else foe = v;
     }
     b.foeAct = null;
     if (foe) {
@@ -639,6 +661,8 @@ module.exports = function createBots(api) {
       // getting away comes before farming or looting
       const closing = dist(foe, p) < 380 && ((foe.vx || 0) * (p.x - foe.x) + (foe.vy || 0) * (p.y - foe.y)) / (dist(foe, p) || 1) > 120;
       if (b.foeMode !== 'fight' && ((b.hitBy === foe.id && now - b.hitAt < 8) || closing)) b.foeMode = 'run';
+      // being hit right now always gets a reaction: fight back or get away, never carry on farming
+      if (!b.foeMode && b.hitBy === foe.id && now - b.hitAt < 4) b.foeMode = 'run';
       // Optional limit on how many bots go after the same player (settings: bots.maxChasers, 0 = off)
       if ((BS.maxChasers || 0) > 0 && b.foeMode === 'fight' && !fighting) {
         const chasers = bots.filter(o => o !== p && !o.dead && o.brain.foe === foe.id && o.brain.foeMode === 'fight').length;
@@ -652,7 +676,16 @@ module.exports = function createBots(api) {
       // back off unless it's nearly dead
       if (b.boss) {
         if (hitMe) b.provoked[foe.id] = now + 45;
-        b.foeMode = b.provoked[foe.id] > now ? 'fight' : null;
+        // a bit more aggressive: hang around right next to it for a few seconds and it takes that
+        // as a challenge
+        b.nearT = b.nearT || {};
+        if (dist(foe, p) < 320) { if (!b.nearT[foe.id]) b.nearT[foe.id] = now; if (now - b.nearT[foe.id] > 4) b.provoked[foe.id] = now + 30; } else b.nearT[foe.id] = 0;
+        if (b.vengeance === foe.id) {
+          // revenge is the goal, but it won't throw itself away: low on health or swamped by mobs,
+          // it deals with that first, then comes back for you
+          const swamped = threats.filter(m => dist(m, p) < m.r + 320).length >= 3;
+          b.foeMode = hp < 0.35 ? 'run' : hp < 0.55 || swamped ? null : 'fight';
+        } else b.foeMode = b.provoked[foe.id] > now ? 'fight' : null;
       }
       if (b.foeMode) { b.foe = foe.id; b.foeAct = foe; } else b.foe = null;
       b.chance = ch;
@@ -788,6 +821,17 @@ module.exports = function createBots(api) {
           const v = (mobValue(m.type, want, p, dist(m, p)) + bunch) / (1 + c * 1.5) * (killish(b) && MOBS[m.type].aggroRange ? 0.6 : 1);   // killing builds prefer mobs that don't fight back
           if (v > bv) { bv = v; best = m; }
         }
+        if (!best) {
+          // nothing that fits its usual rules (common in ? where most mobs fight back): farm
+          // passively anyway - the best mob it can handle, even if a couple more might join in
+          for (const m of near) {
+            if (zoneIdxAt(m.x) !== b.zone || tooRisky(p, m) || crowd(m) > sk.pull + 3) continue;
+            if (m.target && m.target !== p.id && live.some(o => o.id === m.target)) continue;
+            if (live.some(o => o !== p && dist(o, m) < 160)) continue;
+            const v = mobValue(m.type, want, p, dist(m, p)) / (1 + crowd(m) * 1.5);
+            if (v > bv) { bv = v; best = m; }
+          }
+        }
         if (best) { b.mode = 'fight'; b.target = best; }
         else {
           b.mode = 'wander';
@@ -800,7 +844,10 @@ module.exports = function createBots(api) {
               // all farm the front of Hard
               const bx = zx0 + (zx1 - zx0) * clamp((b.band ?? 0.5) + rand(-0.2, 0.2), 0.05, 0.95);
               const w = { x: clamp(bx, zx0 + 400, zx1 - 400), y: rand(400, MAP_H - 400) };
-              let c = 0; for (const m of mobs.values()) if (MOBS[m.type].aggroRange && !m.owner && Math.abs(m.x - w.x) < 700 && Math.abs(m.y - w.y) < 700) c++;
+              // fewest aggressive mobs, but some mobs to farm, and away from other flowers (so bots
+              // don't end up idling next to each other or The Boss)
+              let c = 0; for (const m of mobs.values()) if (!m.owner && Math.abs(m.x - w.x) < 700 && Math.abs(m.y - w.y) < 700) c += MOBS[m.type].aggroRange ? 1 : -0.4;
+              for (const o of live) if (o !== p && Math.abs(o.x - w.x) < 900 && Math.abs(o.y - w.y) < 900) c += 4;
               if (c < bc) { bc = c; bestW = w; }
             }
             b.way = bestW; b.wayT = now + 25;
@@ -1044,8 +1091,13 @@ module.exports = function createBots(api) {
       const b = p.brain;
       if (p.dead) {                                                      // respawn like a player would
         if (b.boss) {
-          if (!b.respawnAt) { b.respawnAt = now + (BOSS.respawnSeconds ?? 30); b.provoked = {}; }
-          if (now >= b.respawnAt) { b.respawnAt = 0; api.spawn(p, bossStart()); b.mode = 'wander'; b.healing = false; b.zoneT = 0; b.way = null; }
+          // Killed: it comes back like any other flower (3 s, 3/4 of its level, whatever petals it
+          // kept), loses the "(I own you)", and goes after whoever killed it
+          if (!b.respawnAt) { b.respawnAt = now + 3; b.provoked = {}; const k = players.get(p.killedBy); if (k && !k.bot) b.vengeance = k.id; }   // (dying to a mob doesn't make it forget)
+          if (now >= b.respawnAt) {
+            b.respawnAt = 0; p.name = BOSS.respawnName || 'The Boss'; b.fixed = false; b.active = null;
+            api.spawn(p, null); b.mode = 'wander'; b.healing = false; b.zoneT = 0; b.way = null;
+          }
           continue;
         }
         if (!b.respawnAt) {

@@ -859,8 +859,8 @@ function drawDeathScreen(W, H) {
     // Run stats: time alive, score, level, most collected petal, kills (5+ of a mob)
     const mm = Math.floor(st.time / 60), ss = String(st.time % 60).padStart(2, '0');
     const hh = Math.floor(mm / 60), tStr = hh ? `${hh}:${String(mm % 60).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
-    const cells = [['Score', fmtScore(st.score)], ['Level', st.level], ['Run time', tStr]];
-    cells.forEach(([k, v], i) => { const cx = W / 2 + (i - 1) * 150;
+    const cells = [['Score', fmtScore(st.score)], ['Level', st.level], ['Run time', tStr], ['Flowers killed', st.flowers || 0]];
+    cells.forEach(([k, v], i) => { const cx = W / 2 + (i - 1.5) * 128;
       label(k, cx, y, 14, 'center', '#cfe3d4'); label(String(v), cx, y + 26, 24, 'center'); });
     y += 64;
     if (st.top && PETALS[st.top.type]) {
