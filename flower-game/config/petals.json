@@ -120,7 +120,7 @@
     "outline": "#b9c9e6",
     "shape": "bubble",
     "bubble": true,
-    "boost": 1900
+    "boost": 1267
   },
   "wing": {
     "name": "Wing",
@@ -579,10 +579,7 @@
       "single": true,
       "lead": 0.12
     },
-    "poison": [
-      40,
-      4.44
-    ]
+    "poison": [10, 1]
   },
   "basicUnique": {
     "name": "Basic",

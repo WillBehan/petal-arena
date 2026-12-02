@@ -63,7 +63,9 @@ function respawn() {
   homeAfterDeath = death; death = null;
   showTitle(); $('title').querySelector('h1').textContent = 'Petal Arena';
   updateSpawnInfo();
-  $('name').focus();
+  // (the name box isn't focused here: keys you were still pressing for the game - Q, T, numbers -
+  // would end up typed into your name. Click it to change your name; Enter still plays.)
+  $('name').blur();
 }
 // Under the Play button: what you'll spawn with - a saved custom start, or what you kept
 // after dying. Only real petals are shown (no empty boxes).
@@ -266,6 +268,7 @@ addEventListener('mouseup', e => {
 addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('keydown', e => {
   if (document.activeElement.tagName === 'INPUT') return;
+  if (!$('title').classList.contains('hidden')) { if (e.code === 'Enter' && !e.repeat && $('startModal').classList.contains('hidden')) play(); return; }   // title screen: only Enter (plays)
   if (['Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   input.keys[e.code] = true;
   if (e.repeat || !state.me) return;
@@ -407,11 +410,15 @@ function drawPetal(x, y, type, scale = 1, angle = 0, alpha = 1, flash = 0, singl
     ctx.arc(0, 0, r, 0, TAU); ctx.fill(); ctx.stroke();
     ctx.fillStyle = col(d.spot || '#2f6e2f', flash);               // the dots: a darker shade of the cactus's own colour
     for (let i = 0; i < 8; i++) { const a = i / 8 * TAU; ctx.beginPath(); ctx.arc(Math.cos(a) * r * 0.6, Math.sin(a) * r * 0.6, r * 0.13, 0, TAU); ctx.fill(); }
-  } else if (d.shape === 'web') {                        // Web: small spun web
-    ctx.arc(0, 0, r, 0, TAU); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = col('#9a9a9a', flash); ctx.lineWidth = 1 * scale; ctx.beginPath();
-    for (let i = 0; i < 6; i++) { const a = i / 6 * TAU; ctx.moveTo(0, 0); ctx.lineTo(Math.cos(a) * r * 0.85, Math.sin(a) * r * 0.85); }
-    ctx.moveTo(r * 0.5, 0); ctx.arc(0, 0, r * 0.5, 0, TAU); ctx.stroke();
+  } else if (d.shape === 'web') {                        // Web: a white five-pointed star with curved-in sides
+    const R = r * 1.25, k = R * 0.35;
+    for (let i = 0; i <= 5; i++) {
+      const a = -Math.PI / 2 + i / 5 * TAU, b = a - TAU / 10;
+      const px = Math.cos(a) * R, py = Math.sin(a) * R;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.quadraticCurveTo(Math.cos(b) * k, Math.sin(b) * k, px, py);
+    }
+    ctx.closePath(); ctx.fill(); ctx.stroke();
   } else if (d.shape === 'dandelion') {                  // Dandelion: fluffy seed head on a stem
     ctx.strokeStyle = col('#7a9a5a', flash); ctx.lineWidth = 4 * scale; ctx.beginPath(); ctx.moveTo(-r * 0.4, 0); ctx.lineTo(-r * 1.4, 0); ctx.stroke();
     ctx.fillStyle = col(d.color, flash); ctx.strokeStyle = col(d.outline, flash); ctx.lineWidth = 2 * scale;
@@ -474,7 +481,9 @@ function drawFlower(p, x, y, isMe, v) {
     ctx.stroke(); ctx.fillStyle = '#2b2b2b';
     for (const sx of [-1, 1]) { ctx.beginPath(); ctx.arc(sx * r * 0.95, -r * 1.75, 3.5, 0, TAU); ctx.fill(); }
   }
-  ctx.fillStyle = col(p.po ? '#b06ad8' : '#ffe36b', f); ctx.strokeStyle = col(p.po ? '#8a4fb0' : '#d8b83f', f); ctx.lineWidth = 4;   // purple while poisoned
+  // purple while poisoned; washed-out white while a Dandelion stops it healing
+  const tint = h => f ? col(h, f) : p.dh ? col(h, -0.45) : h;
+  ctx.fillStyle = tint(p.po ? '#b06ad8' : '#ffe36b'); ctx.strokeStyle = tint(p.po ? '#8a4fb0' : '#d8b83f'); ctx.lineWidth = 4;
   ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill(); ctx.stroke();
   ctx.strokeStyle = '#2a2418'; ctx.fillStyle = '#2a2418'; ctx.lineCap = 'round';
   if (p.d) {
@@ -487,7 +496,8 @@ function drawFlower(p, x, y, isMe, v) {
       ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex + 1.2, -4.4, 1.3, 0, TAU); ctx.fill();
     }
     ctx.lineWidth = 2.5;
-    if (p.m === 1) {
+    if (p.dh) { ctx.beginPath(); ctx.arc(0, 12, 5, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke(); }   // small frown: can't heal
+    else if (p.m === 1) {
       ctx.beginPath(); ctx.moveTo(-13, -12); ctx.lineTo(-4, -9); ctx.moveTo(13, -12); ctx.lineTo(4, -9); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(-5, 10); ctx.lineTo(5, 10); ctx.stroke();
     } else if (p.m === 2) {
@@ -952,6 +962,8 @@ function frame(ts) {
   for (const v of mlist) if (v.hp < 99.5 && v.type !== 'rock' || v.type === 'rock' && v.hp < 99.5)
     hpBar(v.x + ox, v.y + oy + v.r + 9, Math.min(160, Math.max(36, v.r * 2)), v.hp / 100);
 
+  // Pollen lying on the ground goes under the flowers
+  for (const s of Object.values(sview)) if ((PETALS[s.type] || {}).drop) drawPetal(s.x + ox, s.y + oy, s.type, 1, s.ang, 1, 0, true);
   // Flowers + petals
   for (const p of state.players) {
     const v = view[p.id], sx = v.x + ox, sy = v.y + oy;
@@ -984,7 +996,8 @@ function frame(ts) {
     s.x += (s.sx + s.vx * ahead - s.x) * kS; s.y += (s.sy + s.vy * ahead - s.y) * kS;
     if (s.type === 'hornetMissile') { drawDart(s.x + ox, s.y + oy, s.ang); continue; }
     const sd = PETALS[s.type] || {};
-    drawPetal(s.x + ox, s.y + oy, s.type, sd.shape === 'missile' || sd.drop ? 1 : 0.7, s.ang, 1, 0, true); }
+    if (sd.drop) continue;                                // (pollen was drawn under the flowers)
+    drawPetal(s.x + ox, s.y + oy, s.type, sd.shape === 'missile' ? 1 : 0.7, s.ang, 1, 0, true); }
   ctx.restore();
 
   if (state.me.ol && !death && self) drawOverleveled(W, H, (view[self.id].x + ox) * zoomCur, (view[self.id].y + oy) * zoomCur, state.me.ol);

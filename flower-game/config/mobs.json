@@ -81,8 +81,7 @@
       "twin": 0.03,
       "honey": 0.01,
       "bubble": 0.006,
-      "wing": 0.003,
-      "triplet": 0.0001
+      "wing": 0.003
     },
     "move": "weave",
     "weaveSlow": 0.12
@@ -131,6 +130,7 @@
       48,
       80
     ],
+    "noCountScale": true,
     "zones": {
       "Easy": [
         0,
@@ -237,6 +237,7 @@
     "radius": 31,
     "speed": 25,
     "segments": 11,
+    "fullCount": true,
     "zones": {
       "Easy": [
         0,
@@ -263,10 +264,7 @@
       "peasEpic": 0.0005,
       "triplet": 0.0001
     },
-    "massive": {
-      "chance": 0.01,
-      "segments": 51
-    }
+    "segmentsRange": [9, 14]
   },
   "cactus": {
     "name": "Cactus",
@@ -333,19 +331,14 @@
     "radius": 38,
     "speed": 122,
     "aggroRange": 600,
+    "halfWeight": { "Hard": [1, 0.85] },
     "zones": {
       "Medium": [
         10,
         19
       ],
-      "Hard": [
-        50,
-        66
-      ],
-      "?": [
-        13,
-        23
-      ]
+      "Hard": [42, 55],
+      "?": [12, 21]
     },
     "zoneRange": {
       "Medium": [
@@ -411,6 +404,8 @@
     "speed": 25,
     "segments": 11,
     "aggroRange": 520,
+    "fullCount": true,
+    "countMul": 0.92,
     "zones": {
       "Medium": [
         0,
@@ -433,15 +428,12 @@
     },
     "drops": {
       "iris": 0.82,
-      "peasEpic": 0.02,
+      "peasEpic": 0.01,
       "triplet": 0.003,
-      "peasLegendary": 0.0001
+      "peasLegendary": 0.001
     },
     "spawnChance": 0.05,
-    "massive": {
-      "chance": 0.01,
-      "segments": 51
-    },
+    "segmentsRange": [9, 14],
     "accel": 2.4
   },
   "antHole": {
@@ -452,6 +444,7 @@
     "radius": 55,
     "speed": 0,
     "stationary": true,
+    "fullCount": true,
     "zones": {
       "Medium": [
         0,
@@ -551,15 +544,10 @@
     "speed": 122,
     "aggroRange": 600,
     "webImmune": true,
+    "halfWeight": { "Hard": [1, 0.85] },
     "zones": {
-      "Hard": [
-        41,
-        66
-      ],
-      "?": [
-        13,
-        22
-      ]
+      "Hard": [34, 55],
+      "?": [12, 20]
     },
     "drops": {
       "stinger": 0.18,
@@ -579,15 +567,13 @@
     "radius": 40,
     "speed": 86,
     "aggroRange": 600,
+    "deaggroFactor": 1.8,
     "zones": {
       "Hard": [
         20,
         32
       ],
-      "?": [
-        14,
-        21
-      ]
+      "?": [15, 22]
     },
     "zoneRange": {
       "Hard": [
@@ -605,10 +591,9 @@
       "recoil": 450,
       "strafe": 50,
       "turnRate": 7,
-      "followAt": 550,
+      "followAt": 420,
       "followSpeed": 220,
-      "leadChance": 0.5
-    },
+      "leadChance": 0.5, "aimError": 0.3},
     "drops": {
       "dandelion": 0.14,
       "missile": 0.09,
@@ -616,7 +601,7 @@
       "bubble": 0.05,
       "wing": 0.03,
       "antennae": 0.0003,
-      "irisMissile": 0.01
+      "irisMissile": 0.001
     },
     "move": "weave",
     "weaveSlow": 0.12,
@@ -631,6 +616,7 @@
     "speed": 122,
     "move": "step",
     "aggro": "onHit",
+    "fullCount": true,
     "zones": {
       "?": [
         12,

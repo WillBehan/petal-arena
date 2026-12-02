@@ -55,6 +55,7 @@
     "overlevelGrace": 45,
     "spawnImmunity": 5,
     "curseLevel": 60,
+    "curseRange": 1.2,
     "pvpBodyDamageLevels": [
       9,
       14
@@ -257,6 +258,8 @@
     "knockbackRefRadius": 24,
     "curseChaseSpeed": 250,
     "pieceDespawn": 60,
+    "countScale": 0.9,
+    "thin": { "zones": ["Hard", "?"], "emptyFill": 0.35, "perFlower": 0.08, "unseenSeconds": 60 },
     "chaseKeep": 0.6
   },
   "view": {
@@ -269,9 +272,14 @@
   "poisonPerSecond": 9,
   "bots": {
     "count": 16,
-    "maxChasers": 2,
+    "boss": { "enabled": true, "name": "The Boss (I own you)", "level": 55, "respawnSeconds": 30 },
+    "maxChasers": 0,
+    "zoneFightSkill": [0, -0.08, 0.04, 0.1],
+    "churnSeconds": 90,
+    "leaveOnDeath": 0.5,
+    "zoneMix": { "Easy": [5, 5, 3, 3], "Medium": [4, 5, 4, 3], "Hard": [2, 4, 6, 4], "?": [1, 3, 6, 6], "none": [5, 5, 3, 3] },
     "mobDamageAlone": 0.3,
-    "mobDamageNearPlayers": 0.6,
+    "mobDamageNearPlayers": 0.5,
     "mobShieldRange": 2000
   }
 }

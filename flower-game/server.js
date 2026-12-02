@@ -222,10 +222,37 @@ function spawnMob(type, zoneName, at, extraAll = {}) {
   let x, y, tries = 0;
   // Pick a spot away from players and not overlapping any other mob
   const r0 = (def.sizeRange ? def.sizeRange[1] : def.radius) || 20;
-  do { x = rand(zx0 + pad, zx1 - pad); y = rand(pad, MAP_H - pad); tries++; }
-  while (!at && tries < 40 && (
+  // In Hard and ?, the zone's mobs are shared between its two halves by how many flowers are in
+  // each: a half with nobody in it gets a much smaller share (so the back of Hard isn't a wall
+  // nobody can get through). A spawn that would put a half over its share doesn't happen; mobs
+  // in an empty half thin out as unseen ones despawn (see populate).
+  const T = S.mobs.thin || {}, halves = zoneName && !at && (T.zones || ['Hard', '?']).includes(zoneName);
+  // halfWeight (mobs.json): how much of a mob a zone's back half gets compared with its front
+  // half, e.g. Beetles and Spiders in Hard: [1, 0.85] = 15% fewer in the back half
+  const hw = zoneName && def.halfWeight && def.halfWeight[zoneName], hmid = hw && (zoneBounds[zoneName][0] + zoneBounds[zoneName][1]) / 2;
+  let skip = false, bestX = null, bestY = null, bestN = 1e9, picks = 0;
+  const crowd = (cx, cy) => { let n = 0; for (const m of mobs.values()) if (m.type === type && !m.owner && Math.abs(m.x - cx) < 900 && Math.abs(m.y - cy) < 900) n++; return n; };
+  do { x = rand(zx0 + pad, zx1 - pad); y = rand(pad, MAP_H - pad); tries++;
+    skip = !!hw && !at && tries < 40 && Math.random() > (x < hmid ? hw[0] : hw[1]) / Math.max(hw[0], hw[1]); }
+  while (skip || !at && tries < 40 && (
     [...players.values()].some(p => !p.dead && p.joined && dist2(p, { x, y }) < S.mobs.minSpawnDistance ** 2) ||
     !spotFree(x, y, r0)));
+  // Mobs spread out evenly instead of clumping: a few good spots are tried and the one with the
+  // fewest mobs of the same kind nearby wins
+  if (!at) for (let k = 0; k < 4; k++) {
+    if (k > 0) { let t2 = 0; do { x = rand(zx0 + pad, zx1 - pad); y = rand(pad, MAP_H - pad); t2++; }
+      while (t2 < 15 && ((hw && Math.random() > (x < hmid ? hw[0] : hw[1]) / Math.max(hw[0], hw[1])) || [...players.values()].some(p => !p.dead && p.joined && dist2(p, { x, y }) < S.mobs.minSpawnDistance ** 2) || !spotFree(x, y, r0))); }
+    const n = crowd(x, y); if (n < bestN) { bestN = n; bestX = x; bestY = y; }
+  }
+  if (bestX !== null) { x = bestX; y = bestY; }
+  if (halves) {
+    const [a, b] = zoneBounds[zoneName], mid = (a + b) / 2;
+    const fillOf = (u, v) => Math.min(1, (T.emptyFill ?? 0.35) + (T.perFlower ?? 0.08) * [...players.values()].filter(p => p.joined && !p.dead && p.x >= u && p.x < v).length);
+    const fl = fillOf(a, mid), fr = fillOf(mid, b), left = x < mid;
+    let nL = 0, nR = 0; for (const m of mobs.values()) if (m.zone === zoneName && !m.owner) { if (m.x < mid) nL++; else nR++; }
+    const share = (left ? fl : fr) / (fl + fr);
+    if ((left ? nL : nR) + 1 > (nL + nR + 1) * share * 1.1 + 3) return null;
+  }
   if (at) { x = at.x; y = at.y; }
   const make = (px, py, extra = {}) => {
     let r = def.radius, hp = def.health;
@@ -247,8 +274,8 @@ function spawnMob(type, zoneName, at, extraAll = {}) {
   };
   if (def.segments) {
     const chain = nextEntityId, dir = rand(0, TAU); let prev = null, head = null;
-    // Now and then a "massive" one spawns: same segments, but 51 of them instead of 11
-    const n = def.massive && !extraAll.owner && Math.random() < def.massive.chance ? def.massive.segments : def.segments;
+    // Length varies a little (segmentsRange in mobs.json, e.g. 9-14 pieces), never massive
+    const sr = def.segmentsRange, n = sr ? sr[0] + Math.floor(Math.random() * (sr[1] - sr[0] + 1)) : def.segments;
     for (let i = 0; i < n; i++) {
       const m = make(x - Math.cos(dir) * i * def.radius * 1.8, y - Math.sin(dir) * i * def.radius * 1.8, { chain, head: i === 0 });
       m.angle = m.heading = dir;
@@ -293,16 +320,46 @@ const chanceFor = (def, zone) => typeof def.spawnChance === 'object' ? (def.spaw
 // minutes), like the original's population, instead of creeping up to the max.
 // Rare mobs (with their own spawnChance) can still trickle up to the max.
 const popTarget = {};
+// Hard and ? get fewer mobs when few flowers (players or bots) are in them, so mobs don't build
+// up into packs nobody can clear; with several flowers there it's back to full.
+function zoneFill(zone) {
+  const T = S.mobs.thin || {};
+  if (!(T.zones || ['Hard', '?']).includes(zone)) return 1;
+  const [a, b] = zoneBounds[zone];
+  const n = [...players.values()].filter(p => p.joined && !p.dead && p.x >= a && p.x < b).length;
+  return Math.min(1, (T.emptyFill ?? 0.35) + n * (T.perFlower ?? 0.08));
+}
 function populate() {
   if (paused) return;
   const now = gameNow();
+  const fill = {}; for (const z of S.map.zones) fill[z.name] = zoneFill(z.name);
+  // Thinning out empty areas: a mob no flower has been near for a while (and that isn't chasing
+  // anyone) despawns, and the spawner puts a fresh one somewhere random in its zone - so mobs
+  // that wandered or chased into a pile get spread out again. If its zone has more than it
+  // should right now (see zoneFill), it just goes.
+  const T = S.mobs.thin || {}, flowers = [...players.values()].filter(p => p.joined && !p.dead);
+  for (const m of mobs.values()) {
+    if (m.owner || m.chain || m.fromHole || m.queue || MOBS[m.type].stationary || MOBS[m.type].globalMax !== undefined) continue;
+    const near = flowers.some(p => Math.abs(p.x - m.x) < S.view.halfWidth * 1.5 && Math.abs(p.y - m.y) < S.view.halfHeight * 1.5);
+    if (near || m.target) { m.seenT = now; continue; }
+    if (m.seenT === undefined) m.seenT = now;
+    if (now - m.seenT > (T.unseenSeconds ?? 60)) { mobs.delete(m.id); }
+  }
   for (const [type, def] of Object.entries(MOBS)) for (const [zone, range] of Object.entries(def.zones || {})) {
     if (!zoneBounds[zone]) continue;
-    const [min, max] = Array.isArray(range) ? range : [range, range];
+    let [min, max] = Array.isArray(range) ? range : [range, range];
+    // countScale (settings): one dial for how many mobs there are everywhere (0.9 = 10% fewer)
+    const sc = def.fullCount ? 1 : (def.noCountScale ? 1 : S.mobs.countScale ?? 1) * (def.spawnChance === undefined ? fill[zone] : 1);   // (Boulders skip countScale; fullCount mobs skip it and the thinning)
+    if (sc !== 1) { min = Math.round(min * sc); max = Math.max(min, Math.round(max * sc)); }
     const key = type + '|' + zone;
     if (!popTarget[key] || popTarget[key].until < now)
-      popTarget[key] = { n: min + Math.floor(Math.random() * (max - min + 1)), until: now + rand(150, 300) };
-    const goal = def.spawnChance !== undefined ? max : popTarget[key].n;
+    { // countMul (mobs.json): scales how many there are on average, even for tiny ranges like 0-1
+      // (0.92 = 8% fewer: a "1" only comes up 92% of the time)
+      let n = min + Math.floor(Math.random() * (max - min + 1));
+      if (def.countMul !== undefined) n = Math.floor(n * def.countMul + Math.random());
+      popTarget[key] = { n, until: now + rand(150, 300) };
+    }
+    const goal = def.spawnChance !== undefined ? max : Math.min(popTarget[key].n, max);
     // Centipedes count by living heads; cut-off pieces and ants let out of a hole don't count
     const have = [...mobs.values()].filter(m => m.type === type && m.zone === zone && !m.owner && !m.fromHole && (!def.segments || m.head)).length;
     if (def.globalMax !== undefined && [...mobs.values()].filter(m => m.type === type && !m.owner).length >= def.globalMax) continue;
@@ -374,7 +431,7 @@ function spawnDrops(types, x, y) {
 function lockedOnOther(m, attacker) {
   const cur = m.target && players.get(m.target), def = MOBS[m.type];
   if (!cur || cur === attacker || cur.dead) return false;
-  const giveUp = m.cursed ? (cur.viewW || S.view.halfWidth) * 1.3 : def.aggroRange ? def.aggroRange * S.mobs.deaggroFactor : S.mobs.onHitGiveUp;
+  const giveUp = m.cursed ? CURSE_W * 1.3 : def.aggroRange ? def.aggroRange * (def.deaggroFactor ?? S.mobs.deaggroFactor) : S.mobs.onHitGiveUp;
   return dist2(cur, m) < giveUp ** 2;
 }
 let tickNo = 0;
@@ -402,6 +459,10 @@ function botMobShield(p) {
   for (const o of players.values()) if (!o.bot && !o.dead && o.joined && Math.hypot(o.x - p.x, o.y - p.y) < near) return B.mobDamageNearPlayers ?? 0.6;
   return B.mobDamageAlone ?? 0.3;
 }
+// The curse (level 60+) reaches a fixed area a bit bigger than a normal screen (flower.curseRange,
+// 1.2 = 20% further than the edge of the screen). It doesn't grow with Antennae or a bigger
+// window, so with Antennae there's a band at the edge where you see mobs that aren't coming.
+const CURSE_W = S.view.halfWidth * (S.flower.curseRange ?? 1.2), CURSE_H = S.view.halfHeight * (S.flower.curseRange ?? 1.2);
 function hurt(target, amount, attacker, isMob, noReflect = false, quiet = false) {
   if (amount <= 0) return;
   if (!quiet) target.fl = tickNo;                // the client flashes it red this tick
@@ -428,8 +489,9 @@ function hurt(target, amount, attacker, isMob, noReflect = false, quiet = false)
   if (target.dead) return;
   if (target.bot && !(attacker && attacker.ws)) amount *= botMobShield(target);   // mobs hurt bots less (players don't)
   if (target.bot && attacker && attacker.ws && !attacker.bot) { target.brain.hitBy = attacker.id; target.brain.hitAt = gameNow(); }
+  if (target.bot && attacker && attacker.bot && attacker !== target) { const b = target.brain, t = gameNow(); b.botHitBy = attacker.id; b.botHitAt = t; b.botHits = (b.botHits || []).filter(h => t - h < 4); b.botHits.push(t); }   // another bot's petals hit it (an accident: it backs off)
   // Salt: a flower hurting you takes part of that damage back (doesn't bounce back and forth)
-  if (!noReflect && target.salt && !(target.bot && attacker && attacker.bot) && attacker && attacker.ws && attacker !== target) hurt(attacker, amount * target.salt, target, false, true);
+  if (!noReflect && target.salt && attacker && attacker.ws && attacker !== target) hurt(attacker, amount * target.salt, target, false, true);
   target.hp -= amount;
   if (target.hp <= 0) {
     if (attacker && attacker.ws && attacker !== target) {
@@ -449,15 +511,16 @@ function hitFx(def, target, attacker, now) {
   }
   if (def.poison) applyPoison(target, def.poison[0], def.poison[1], attacker);
 }
-// Like the original: all poison does a steady 9 damage a second until its total is used up
-// (Iris 60 = about 6.7 s). A new poison replaces whatever was left of the old one.
-function applyPoison(target, total, _seconds, by) {
+// Like the original: poison does a steady 9 damage a second until its total is used up
+// (Iris 60 = about 6.7 s). A petal can set its own pace with [total, seconds] (Iris Missile:
+// 10 over 1 s). A new poison replaces whatever was left of the old one.
+function applyPoison(target, total, seconds, by) {
   if (!(total > 0)) return;
-  target.poison = { left: total, by };
+  target.poison = { left: total, by, rate: seconds > 0 ? total / seconds : S.poisonPerSecond };
 }
 function tickPoison(t, isMob) {
   const ps = t.poison; if (!ps) return;
-  const dmg = Math.min(ps.left, S.poisonPerSecond * DT);
+  const dmg = Math.min(ps.left, (ps.rate || S.poisonPerSecond) * DT);
   ps.left -= dmg;
   // It only flashes red once a second, even though the damage is constant
   ps.ft = (ps.ft ?? 0) - DT; const loud = ps.ft <= 0; if (loud) ps.ft += 1;
@@ -513,7 +576,7 @@ function tickProjectiles(live, now) {
     const owner = players.get(s.owner), def = PETALS[s.type];
     let hit = null, isMob = false;
     for (const m of nearMobs(s.x, s.y, s.r)) if (!(m.owner === s.owner) && dist2(s, m) < (s.r + m.r) ** 2) { hit = m; isMob = true; break; }
-    if (!hit) for (const p of live) if (p.id !== s.owner && !(owner && owner.bot && p.bot) && !p.dead && dist2(s, p) < (s.r + S.flower.radius) ** 2) { hit = p; break; }
+    if (!hit) for (const p of live) if (p.id !== s.owner && !p.dead && dist2(s, p) < (s.r + S.flower.radius) ** 2) { hit = p; break; }
     if (!hit) continue;
     hitFx({ ...def, poison: s.poison }, hit, owner, now);   // a shot carries its own poison (each pea's)
     if (def.noHeal && !isMob) hit.noHealUntil = now + def.noHeal;      // Dandelion
@@ -541,7 +604,7 @@ function webSlow(e, isMob) {
   if (isMob && MOBS[e.type].webImmune) return 1;
   // Overlapping webs multiply: 1 web = -75%, 2 webs = -93.75%
   let f = 1;
-  for (const w of webs.values()) if (w.owner !== e.id && (isMob || !(e.bot && (players.get(w.owner) || {}).bot)) && (e.x - w.x) ** 2 + (e.y - w.y) ** 2 < w.r * w.r) f *= w.slow;
+  for (const w of webs.values()) if (w.owner !== e.id && (e.x - w.x) ** 2 + (e.y - w.y) ** 2 < w.r * w.r) f *= w.slow;
   return f;
 }
 
@@ -606,11 +669,15 @@ function hornetAct(m, def, target, now) {
     m.shotT = sh.every;
     const nose = m.r * 1.3;
     // Some shots go straight at where you are; others aim ahead of where you're moving
+    // Each Hornet has its own aim (0.3 = sloppy, 1 = sharp): sloppier ones lead your movement
+    // less often and their shots wander off line more
+    if (m.aim === undefined) m.aim = 0.3 + Math.random() * 0.7;
     let fa = m.angle;
-    if (Math.random() < (sh.leadChance ?? 0.5)) {
+    if (Math.random() < (sh.leadChance ?? 0.5) * m.aim) {
       const tt = d / ((sh.launch + sh.speed) / 2);            // rough flight time to you
       fa = Math.atan2(target.y + (target.vy || 0) * tt - m.y, target.x + (target.vx || 0) * tt - m.x);
     }
+    fa += (Math.random() * 2 - 1) * (1 - m.aim) * (sh.aimError ?? 0.3);
     spawnProjectile({ type: 'hornetMissile', fromMob: m.id, mobType: m.type, x: m.x + Math.cos(fa) * nose, y: m.y + Math.sin(fa) * nose,
       vx: Math.cos(fa) * sh.launch, vy: Math.sin(fa) * sh.launch, vt: sh.speed, r: 11.7, dmg: sh.damage, hp: sh.health, life: sh.life });
     m.kx -= Math.cos(fa) * sh.recoil; m.ky -= Math.sin(fa) * sh.recoil;
@@ -784,14 +851,9 @@ function tick() {
           const w = P.spinSpeed * p.spin, gx = -Math.sin(a) * w * base + (p.vx || 0), gy = Math.cos(a) * w * base + (p.vy || 0);
           const mid = subs[Math.floor(subs.length / 2)];                   // the middle pollen of the three
           subs.forEach((u, k) => {
-            let x, y, vx, vy;
-            if (far) {                                         // dropped where the petals reach when spread out - no further
-              const ua = Math.atan2(u.y - p.y, u.x - p.x);
-              x = p.x + Math.cos(ua) * P.attackRadius; y = p.y + Math.sin(ua) * P.attackRadius; vx = p.vx || 0; vy = p.vy || 0;
-            } else {                                           // a little clump around the middle pollen
-              const ca = k / subs.length * TAU + a, cr = def.radius * 0.75;
-              x = mid.x + Math.cos(ca) * cr; y = mid.y + Math.sin(ca) * cr; vx = gx; vy = gy;
-            }
+            // dropped right under the middle of the flower, in a little clump, and left lying there
+            const ca = k / subs.length * TAU + a, cr = def.radius * 0.75;
+            const x = p.x + Math.cos(ca) * cr, y = p.y + Math.sin(ca) * cr, vx = 0, vy = 0;
             spawnProjectile({ type, owner: p.id, src: u, x, y, vx, vy, glide: 6,
               r: def.radius, dmg: def.damage, hp: def.health, life: def.drop.life, poison: def.poison });
             breakSub(type, u);
@@ -886,11 +948,11 @@ function tick() {
     if (!m.target && !m.leader) {
       for (const p of live) {
         if (p.level < S.flower.curseLevel || (p.immuneUntil || 0) > now) continue;
-        if (Math.abs(p.x - m.x) < (p.viewW || S.view.halfWidth) && Math.abs(p.y - m.y) < (p.viewH || S.view.halfHeight)) { m.target = p.id; m.cursed = true; break; }
+        if (Math.abs(p.x - m.x) < CURSE_W && Math.abs(p.y - m.y) < CURSE_H) { m.target = p.id; m.cursed = true; break; }
       }
     }
     const chaser = m.target && players.get(m.target);
-    const giveUp = m.cursed ? ((chaser && chaser.viewW) || S.view.halfWidth) * 1.3 : def.aggroRange ? def.aggroRange * S.mobs.deaggroFactor : S.mobs.onHitGiveUp;
+    const giveUp = m.cursed ? CURSE_W * 1.3 : def.aggroRange ? def.aggroRange * (def.deaggroFactor ?? S.mobs.deaggroFactor) : S.mobs.onHitGiveUp;
     if (m.target && (!chaser || chaser.dead || dist2(chaser, m) > giveUp ** 2)) { m.target = null; m.cursed = false; }
     // Queen Ant: won't stray too far from her Ant Hole while it stands
     const home = m.home && mobs.get(m.home);
@@ -929,7 +991,16 @@ function tick() {
         // Ladybugs, ants, beetles, spiders: smooth bursts (speed swells to a peak and fades),
         // then a short rest and a new direction - the original's walking rhythm
         m.stepT = (m.stepT || 0) + DT;
-        if (m.stepT >= STEP_CYCLE) { m.stepT -= STEP_CYCLE; m.heading = out ? back + rand(-0.6, 0.6) : rand(0, TAU); }
+        if (m.stepT >= STEP_CYCLE) {
+          m.stepT -= STEP_CYCLE; m.heading = out ? back + rand(-0.6, 0.6) : rand(0, TAU);
+          // in a crowd of its own kind (3+ close by)? wander away from it, so packs left over from a
+          // chase spread out again instead of sitting in one big clump
+          if (!out && def.aggroRange) {
+            let cx = 0, cy = 0, n = 0;
+            for (const o of mobs.values()) if (o !== m && o.type === m.type && !o.owner && Math.abs(o.x - m.x) < 500 && Math.abs(o.y - m.y) < 500) { cx += o.x; cy += o.y; n++; }
+            if (n >= 3) m.heading = Math.atan2(m.y - cy / n, m.x - cx / n) + rand(-0.7, 0.7);
+          }
+        }
         spd = def.speed * stepProfile(m.stepT);
       } else if (def.move === 'weave') {
         // Bees and Hornets: swing side to side, slowing at each turn and fastest mid-swing
@@ -1016,8 +1087,9 @@ function tick() {
     if (i === j) continue;
     const a = live[i], b = live[j];
     if (a.dead || b.dead) continue;
-    // Bots and players fight normally; bots just never hurt each other (for now)
-    const bothBots = a.bot && b.bot;
+    // Everyone's petals hurt everyone, bots included: bots never go after each other on purpose,
+    // but if they bump into each other (say two chasing the same player) they take damage
+    const bothBots = false;
     a.ring.forEach(([type, q], qi) => {
       if (!q.alive) return;
       const def = PETALS[type];
@@ -1090,7 +1162,7 @@ function sendState(now) {
   const plist = [...players.values()].filter(p => p.joined).map(p => ({
     id: p.id, n: p.name, x: Math.round(p.x), y: Math.round(p.y), hp: Math.round(p.hp * 10) / 10, mh: p.maxHp,
     l: p.level, s: p.score, d: p.dead ? 1 : 0, b: p.bot ? 1 : 0, f: p.fl === tickNo ? 1 : 0, m: p.input.attack ? 1 : p.input.defend ? 2 : 0,
-    po: p.poison && !p.dead ? 1 : 0, pa: +p.petalAngle.toFixed(3), pr: Math.round(p.petalRadius), sp: +(p.spin ?? 1).toFixed(3), an: (p.vision || 1) > 1 ? 1 : 0,
+    po: p.poison && !p.dead ? 1 : 0, dh: (p.noHealUntil || 0) > now && !p.dead ? 1 : 0, pa: +p.petalAngle.toFixed(3), pr: Math.round(p.petalRadius), sp: +(p.spin ?? 1).toFixed(3), an: (p.vision || 1) > 1 ? 1 : 0,
     pt: p.dead || !p.ring ? [] : p.ring.map(([type, q]) => [type, q.alive ? 1 : 0, +q.rr.toFixed(3), q.uid, +(q.off || 0).toFixed(3), +(Math.max(0, q.hp) / PETALS[type].health).toFixed(2), q.ck]),
   }));
   const VW = S.view.halfWidth, VH = S.view.halfHeight;
