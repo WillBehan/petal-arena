@@ -51,18 +51,46 @@
   #spawnInfo { display: flex; flex-direction: column; align-items: center; gap: 8px; color: #fff; font: 700 16px Ubuntu, system-ui, sans-serif; text-shadow: 0 0 3px #000; }
   #spawnInfo.hidden { display: none; }
   .rrow { justify-content: center; }
+  /* "You killed ___": drops down from the top for 4 seconds */
+  #killBanner { position: fixed; top: 0; left: 50%; transform: translate(-50%, -120%); transition: transform 0.35s cubic-bezier(.2,.9,.3,1.2);
+    background: rgba(0,0,0,0.45); color: #fff; font: 700 22px Ubuntu, system-ui, sans-serif; padding: 10px 26px; border-radius: 0 0 12px 12px;
+    z-index: 12; pointer-events: none; white-space: nowrap;
+    text-shadow: -1.5px -1.5px 0 #222, 1.5px -1.5px 0 #222, -1.5px 1.5px 0 #222, 1.5px 1.5px 0 #222; }
+  #killBanner.show { transform: translate(-50%, 18px); border-radius: 12px; }
+  /* Changelog: a blue panel at the bottom left, like the original's */
+  #changelog { position: fixed; left: 20px; bottom: 44px; width: min(clamp(300px, 30vw, 420px), calc(100vw - 40px)); max-height: min(520px, calc(100vh - 120px));
+    background: #6c9fd8; border: 5px solid #5a86c2; border-radius: 6px; box-sizing: border-box; display: flex; flex-direction: column;
+    font: 700 14px Ubuntu, system-ui, sans-serif; color: #fff; z-index: 15; }
+  #changelog.hidden { display: none; }
+  .ol { text-shadow: -1.5px -1.5px 0 #222, 1.5px -1.5px 0 #222, -1.5px 1.5px 0 #222, 1.5px 1.5px 0 #222, 0 0 2px #222; }
+  #changelog .chead { position: relative; text-align: center; font-size: 24px; padding: 12px 44px 8px; }
+  #changelog .cx { position: absolute; right: 8px; top: 8px; width: 34px; height: 34px; padding: 0; border-radius: 4px; background: #c9574b; border: 3px solid #a2443a;
+    color: #fff; font: 700 20px Ubuntu, system-ui, sans-serif; line-height: 26px; }
+  #changelog .cx:hover { background: #d96a5e; }
+  #changelog .cbody { overflow-y: auto; padding: 4px 14px 12px; }
+  #changelog .cbody::-webkit-scrollbar { width: 8px; } #changelog .cbody::-webkit-scrollbar-thumb { background: #5a86c2; border-radius: 4px; }
+  #changelog .cdate { font-size: 19px; margin: 10px 0 6px; }
+  #changelog ul { list-style: none; margin: 0; padding: 0 0 0 10px; }
+  #changelog li { font: 500 14.5px system-ui, -apple-system, 'Segoe UI', sans-serif; line-height: 1.4; margin: 0 0 6px 14px; text-indent: -14px; text-shadow: 0 1px 1px rgba(0,0,0,0.35); }
+  #changelog li::before { content: '-  '; white-space: pre; }
+  #changelog .csep { height: 7px; background: #5a86c2; border-radius: 4px; margin: 12px 0 2px; }
 </style>
 </head>
 <body>
 <canvas id="game"></canvas>
+<div id="killBanner"></div>
 
 <div id="title" class="overlay">
   <h1>Petal Arena</h1>
   <input id="name" maxlength="16" placeholder="Your name" autofocus>
   <button id="play">Play</button>
   <div id="spawnInfo" class="hidden"></div>
-  <div class="tabs"><button id="tabMobs">Mobs</button><button id="tabPetals">Petals</button><button id="startOpen">Custom start</button></div>
+  <div class="tabs"><button id="tabMobs">Mobs</button><button id="tabPetals">Petals</button><button id="startOpen">Custom start</button><button id="clOpen">Changelog</button></div>
   <div id="gallery" class="hidden"></div>
+  <div id="changelog" class="hidden">
+    <div class="chead ol">Changelog<button id="clClose" class="cx ol" title="Close">✕</button></div>
+    <div class="cbody" id="clBody"></div>
+  </div>
   <div class="help">Move: mouse or WASD · Attack: left click / Space · Defend: right click / Shift</div>
 </div>
 

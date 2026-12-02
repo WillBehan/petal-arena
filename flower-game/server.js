@@ -497,6 +497,9 @@ function hurt(target, amount, attacker, isMob, noReflect = false, quiet = false)
     if (attacker && attacker.ws && attacker !== target) {
       addXp(attacker, Math.round(target.score / 2));        // you get half of their points
     }
+    // "You killed ___" banner for whoever got the kill (a pet's kill counts for its owner)
+    const killer = attacker && (attacker.ws ? attacker : attacker.owner ? players.get(attacker.owner) : null);
+    if (killer && killer !== target && !killer.bot) send(killer, { t: 'kill', name: target.name });
     killPlayer(target, attacker ? (attacker.ws ? attacker.name : MOBS[attacker.type].name) : null);
   }
 }

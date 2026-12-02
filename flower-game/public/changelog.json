@@ -1,0 +1,74 @@
+[
+  {
+    "date": "December 2nd 2026",
+    "changes": [
+      "Added this Changelog to the title screen.",
+      "When you kill a flower, a \"You killed ___\" banner drops down at the top of the screen."
+    ]
+  },
+  {
+    "date": "December 1st 2026",
+    "changes": [
+      "Added The Boss (I own you): the best player on the server, always at the top of the leaderboard. It never starts a fight, but hit it and it comes after you.",
+      "Drop chances now match the original Mob Gallery.",
+      "Fewer mobs overall, especially Beetles and Spiders in Hard, and they spawn more spread out. No more massive centipedes.",
+      "Bots finish off mobs that chase them instead of running forever, and use Webs and Missiles better.",
+      "The curse at level 60 no longer gets bigger with Antennae.",
+      "Iris Missile now does 35 damage plus 10 poison over 1 second."
+    ]
+  },
+  {
+    "date": "November 30th 2026",
+    "changes": [
+      "Bots kite big mobs and fight mobs close to expert level, while keeping their own skill against flowers.",
+      "Bots come and go like real players and follow where the players are, so every zone has some.",
+      "Mobs no longer pile up where nobody is, and Hard and ? have fewer mobs when few flowers are in them.",
+      "Bots' petals can hurt each other."
+    ]
+  },
+  {
+    "date": "November 27th 2026",
+    "changes": [
+      "16 bots, spread over all four zones, starting with gear that fits their level.",
+      "Bots aim Missiles, Dandelions and Webs.",
+      "Bots survive much better in Hard and ?.",
+      "Friends on other wifi can join through a link."
+    ]
+  },
+  {
+    "date": "November 22nd 2026",
+    "changes": [
+      "Reworked shooting to match the original: shots leave the ring the moment you attack, fly faster and smoother, and pop when they hit."
+    ]
+  },
+  {
+    "date": "Early November 2026",
+    "changes": [
+      "Missiles, Webs and Dandelions come out of the ring where you expect them.",
+      "Smarter bots: they think about their petals, go after flowers with petals they need and know when to stop a chase."
+    ]
+  },
+  {
+    "date": "November 4th 2026",
+    "changes": [
+      "Added bots: computer flowers that farm, build up to a goal build from the florr tier list, and fight you when the odds suit them.",
+      "If you die without collecting anything you respawn with 5 Basics."
+    ]
+  },
+  {
+    "date": "October 19th 2026",
+    "changes": [
+      "Petals, mobs and the XP table now match the Florr stat sheet. Added the ? zone, the Square and many more petals.",
+      "Death works like the original: you come back at 3/4 of your level with petals from your run.",
+      "Added Custom start and a pause button.",
+      "The death screen shows your run stats."
+    ]
+  },
+  {
+    "date": "October 14th 2026",
+    "changes": [
+      "Petal Arena is up: a free-for-all flower game in the style of static florr.io, running on your own server.",
+      "Easy, Medium and Hard zones with their own mobs, petals from Common to Legendary, and fighting other flowers."
+    ]
+  }
+]

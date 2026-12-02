@@ -41,6 +41,7 @@ function join() {
     else if (m.t === 's') onState(m);
     else if (m.t === 'dead') death = { by: m.by, t: now(), level: m.level, keep: m.keep || [], slots: m.slots || 5, stats: m.stats };
     else if (m.t === 'pause') paused = m.on ? { by: m.by } : null;
+    else if (m.t === 'kill') showKill(m.name);
     else if (m.t === 'pick' && m.row !== 'e') inv.pops[m.slot] = now() + 0.18;   // bench slot pops in as the drop arrives
   };
   ws.onclose = () => {
@@ -1079,6 +1080,36 @@ function showGallery(tab) {
     }
   }
 }
+// ---------- "You killed ___" banner ----------
+// Drops down from the top of the screen for 4 seconds when you kill a flower
+let killTimer = null;
+function showKill(name) {
+  const el = $('killBanner');
+  el.textContent = 'You killed ' + (name || 'a flower');
+  el.classList.remove('show'); void el.offsetWidth;                  // (restart the animation)
+  el.classList.add('show');
+  clearTimeout(killTimer); killTimer = setTimeout(() => el.classList.remove('show'), 4000);
+}
+
+// ---------- Changelog (title screen) ----------
+// Reads public/changelog.json: a list of { date, changes: [...] }, newest first. Add an entry
+// there whenever the game changes.
+let changelogLoaded = false;
+async function showChangelog() {
+  const box = $('changelog');
+  if (!box.classList.contains('hidden')) { box.classList.add('hidden'); $('clOpen').classList.remove('on'); return; }
+  box.classList.remove('hidden'); $('clOpen').classList.add('on');
+  if (changelogLoaded) return;
+  const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  try {
+    const list = await (await fetch('changelog.json', { cache: 'no-cache' })).json();
+    $('clBody').innerHTML = list.map((e, i) => (i ? '<div class="csep"></div>' : '') +
+      `<div class="cdate ol">${esc(e.date)}</div><ul>${e.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>`).join('');
+    changelogLoaded = true;
+  } catch (err) { $('clBody').innerHTML = '<div class="cdate ol">Couldn\'t load the changelog.</div>'; }
+}
+$('clOpen').onclick = showChangelog;
+$('clClose').onclick = () => { $('changelog').classList.add('hidden'); $('clOpen').classList.remove('on'); };
 $('tabMobs').onclick = () => showGallery('mobs');
 $('tabPetals').onclick = () => showGallery('petals');
 fetch('/gallery.json').then(r => r.json()).then(d => {
